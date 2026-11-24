@@ -92,6 +92,11 @@ def _capture_options(fn):
                 help="In-person meeting: record the microphone only and diarize everyone on it.",
             ),
             click.option(
+                "--hybrid",
+                is_flag=True,
+                help="Hybrid meeting: record the room microphone and a separate call audio track.",
+            ),
+            click.option(
                 "--events", is_flag=True, help="Print JSON-lines events (levels, warnings) on stdout."
             ),
             click.option(

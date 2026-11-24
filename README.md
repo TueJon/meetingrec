@@ -39,8 +39,8 @@ unless you pick cloud transcription (Gemini 3.5 Transcribe on Google Cloud).
    share one clock, so audio, video and transcript timestamps line up exactly.
 2. **Transcribe**: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs
    `large-v3` on each track (`--fast` uses `large-v3-turbo`), with Silero VAD, word
-   timestamps, and your glossary as hotwords. A `--room` recording skips VAD, which
-   drops far-field speech. The mic track is you. If the mic picks
+   timestamps, and your glossary as hotwords. The room mic in `--room` and `--hybrid`
+   skips VAD to retain far-field speech. In an online call, the mic track is you. If the mic picks
    up words that were played over loudspeakers at the same moment, they are dropped.
    With `--asr gemini` (or `engine = "gemini"`, or "Cloud (Gemini)" in the window),
    [Gemini 3.5 Transcribe](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/3-5-transcribe)
@@ -48,7 +48,7 @@ unless you pick cloud transcription (Gemini 3.5 Transcribe on Google Cloud).
    `gcloud` login, in 10-minute chunks cut at pauses and sent in parallel, with the glossary
    as custom vocabulary. Diarization and naming still run locally.
 3. **Diarize**: [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)
-   separates the remote speakers on the system track (or everyone on a `--room` track).
+   separates speakers on the system and room tracks when present.
 4. **Identify**: each remote speaker's voice embedding is compared with the voiceprints
    you have stored. Known voices get their name. Unknown ones stay `SPEAKER_NN` until
    you name them once.
@@ -101,10 +101,13 @@ one that still supports Pascal GPUs (GTX 10xx).
 ## Usage
 
 `meetingrec gui` opens a window. **Quick start** records with your last setup;
-**Set up recording…** walks through meeting type (call or in the room), the call app,
-the microphone (with a live meter and mute check) and an optional window or monitor.
-The last step picks local or cloud transcription. While recording it shows levels and
-warnings. Afterwards it opens the minutes, the transcript or the folder, and **Copy for
+**Set up recording…** walks through the meeting type, audio sources and optional screen
+capture. Choose **Hybrid meeting** when you're in the room and also joined to the call.
+It starts with the built-in microphone when Meetingrec can identify one and records
+the call on a separate track. You can leave your speakers muted. Check the mic on
+the setup page and watch for **Signal detected** on both tracks once recording starts.
+Choose **In the room** for microphone-only meetings. The last step picks local or
+cloud transcription. Afterwards it opens the minutes, the transcript or the folder, and **Copy for
 agent** puts a prompt with the meeting's file paths on the clipboard, ready to paste into a
 coding agent. To get
 it in the app launcher: `cp meetingrec.desktop ~/.local/share/applications/`.
@@ -113,6 +116,7 @@ it in the app launcher: `cp meetingrec.desktop ~/.local/share/applications/`.
 meetingrec targets                       # mics, apps playing audio, windows, monitors
 meetingrec full standup --app chrome     # only the call app's audio (PID or binary name)
 meetingrec full workshop --room          # in person: microphone only, everyone diarized
+meetingrec full hybrid --hybrid          # room microphone and separate call audio
 meetingrec full kickoff                  # record (Ctrl+C stops), then process
 meetingrec full demo --screen window     # also record one window (picker every time)
 meetingrec full demo --screen monitor    # record a monitor (picked once, remembered)

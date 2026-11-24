@@ -188,6 +188,14 @@ def diarize_session(session: Session, transcript: Transcript, cfg: Config) -> No
     pipeline = _load_pipeline(cfg)
     if pipeline is None:
         return
+    _diarize_track(session, transcript, cfg, pipeline, role)
+    if role == "system" and session.track("room") and any(s.track == "room" for s in transcript.segments):
+        _diarize_track(session, transcript, cfg, pipeline, "room", prefix="ROOM_")
+
+
+def _diarize_track(
+    session: Session, transcript: Transcript, cfg: Config, pipeline, role: TrackRole, *, prefix: str = ""
+) -> None:
     wav, offset = session.track_audio(role)
     waveform, rate = load_waveform(wav)
     started = time.monotonic()
@@ -197,10 +205,11 @@ def diarize_session(session: Session, transcript: Transcript, cfg: Config) -> No
         max_speakers=cfg.diarization.max_speakers,
     )
     turns = [
-        SpeakerTurn(t.start + offset, t.end + offset, t.speaker)
+        SpeakerTurn(t.start + offset, t.end + offset, f"{prefix}{t.speaker}")
         for t in _turns(output.exclusive_speaker_diarization)
     ]
-    embeddings = dict(zip(output.speaker_diarization.labels(), output.speaker_embeddings, strict=False))
+    labels = [f"{prefix}{label}" for label in output.speaker_diarization.labels()]
+    embeddings = dict(zip(labels, output.speaker_embeddings, strict=False))
 
     others = [s for s in transcript.segments if s.track != role]
     assigned = assign_speakers([s for s in transcript.segments if s.track == role], turns)

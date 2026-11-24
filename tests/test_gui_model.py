@@ -151,3 +151,33 @@ def test_a_hint_shows_its_age_and_a_short_source(tmp_path):
     assert gui_model.source_path("knowledge/a.md:12", str(tmp_path)) == tmp_path / "knowledge" / "a.md"
     assert gui_model.source_path("knowledge/b.md:1", str(tmp_path)) is None
     assert gui_model.source_path("knowledge/a.md:12", "") is None
+
+
+def test_hybrid_quick_start_prefers_the_room_input_and_respects_a_manual_choice(monkeypatch):
+    monkeypatch.setattr(gui_model, "CLI", ["meetingrec"])
+    targets = _targets()
+    targets["mics"] = [
+        {"name": "bluetooth", "default": True, "description": "Headset"},
+        {"name": "internal", "internal": True, "description": "Built-in microphone"},
+    ]
+    setup, notes = refresh_for_today(Setup(hybrid=True, mic="unplugged", app_pid=42), targets)
+    assert notes == ["The last microphone is unavailable. Using Built-in microphone."]
+    assert setup.argv()[-5:] == ["--app", "42", "--hybrid", "--mic", "internal"]
+    setup, notes = refresh_for_today(Setup(hybrid=True, mic="bluetooth"), targets)
+    assert setup.mic == "bluetooth" and notes == []
+    setup, notes = refresh_for_today(Setup(hybrid=True), targets)
+    assert setup.mic == "" and notes == []
+
+
+def test_signal_distinguishes_silence_stalls_and_recovery():
+    signal = gui_model.AudioSignal(started=0)
+    assert signal.status(1) == "waiting"
+    signal.update(-200, 3.5)
+    assert signal.status(4) == "silent"
+    signal.update(-20, 4)
+    assert signal.status(5) == "active"
+    assert signal.status(7.5) == "stalled"
+    signal.update(-200, 10)
+    assert signal.status(11) == "silent"
+    signal.update(-25, 11)
+    assert signal.status(11) == "active"

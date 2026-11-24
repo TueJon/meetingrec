@@ -468,14 +468,15 @@ def record(
     system: str | None,
     app: str | None = None,
     room: bool = False,
+    hybrid: bool = False,
     window_id: int | None = None,
     monitor: str | None = None,
     live: bool = False,
     emit: Emit = print_event,
 ) -> None:
     """Room mode records the microphone alone; `app` records one application instead of the system mix."""
-    if room and (app or system):
-        raise RuntimeError("room mode records the microphone only; drop --app/--system")
+    if room and (app or system or hybrid):
+        raise RuntimeError("room mode records the microphone only; drop --app/--system/--hybrid")
     if app and system:
         raise RuntimeError("--app and --system are alternatives")
     output = session.path("recording.mkv" if screen else "recording.mka")
@@ -483,13 +484,14 @@ def record(
     if live_dir:
         live_dir.mkdir()
     session.meta.recorder_version = __version__
-    session.meta.mode = "room" if room else "call"
+    session.meta.mode = "room" if room else "hybrid" if hybrid else "call"
     mic_src = resolve_mic(cfg, mic)
+    mic_role = "room" if room or hybrid else "mic"
     if _pactl("get-source-mute", mic_src).strip().endswith("yes"):
         emit({"event": "warning", "kind": "mic-muted", "message": "The microphone is muted."})
 
     with ExitStack() as stack:
-        audio = [("room" if room else "mic", mic_src)]
+        audio = [(mic_role, mic_src)]
         if app:
             selector = apps.AppSelector.parse(app)
             bus = stack.enter_context(apps.tap(selector))

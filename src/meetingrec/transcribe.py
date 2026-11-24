@@ -185,12 +185,14 @@ def transcribe_session(session: Session, cfg: Config, *, fast: bool = False) -> 
             by_role[role] = decode_track(model, wav, offset, role, language, cfg)
             _report(role, durations[role], time.monotonic() - started)
 
-    if "mic" in by_role and "system" in by_role:
-        before = len(by_role["mic"])
-        by_role["mic"] = drop_echo(by_role["mic"], by_role["system"])
-        if before != len(by_role["mic"]):
-            dropped = before - len(by_role["mic"])
-            click.echo(f"[asr] dropped {dropped} mic segment(s) that echo the system audio")
+    if "system" in by_role:
+        for role in ("mic", "room"):
+            if role not in by_role:
+                continue
+            before = len(by_role[role])
+            by_role[role] = drop_echo(by_role[role], by_role["system"])
+            if dropped := before - len(by_role[role]):
+                click.echo(f"[asr] dropped {dropped} {role} segment(s) that echo the system audio")
 
     segments = sorted((s for segs in by_role.values() for s in segs), key=lambda s: s.start)
     speakers = {"self": SpeakerInfo(label="self", source="self")} if "mic" in by_role else {}

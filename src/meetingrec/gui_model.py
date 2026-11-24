@@ -17,12 +17,39 @@ CLI = json.loads(os.environ.get("MEETINGREC_CMD", '["meetingrec"]'))
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "meetingrec" / "config.toml"
 STATE = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "meetingrec" / "gui.json"
 METER_FLOOR_DB = -60.0
+MIC_SIGNAL_WAIT = 4.0
+CALL_SIGNAL_WAIT = 12.0
+SAMPLE_TIMEOUT = 3.0
+
+
+@dataclass
+class AudioSignal:
+    started: float
+    wait: float = MIC_SIGNAL_WAIT
+    last_sample: float | None = None
+    last_signal: float | None = None
+
+    def update(self, peak: float, now: float) -> None:
+        self.last_sample = now
+        if peak > METER_FLOOR_DB:
+            self.last_signal = now
+
+    def status(self, now: float) -> str:
+        if self.last_sample is not None and now - self.last_sample > SAMPLE_TIMEOUT:
+            return "stalled"
+        if self.last_signal is not None and now - self.last_signal <= self.wait:
+            return "active"
+        if now - self.started < self.wait:
+            return "waiting"
+        return "silent" if self.last_sample is not None else "stalled"
+
 
 
 @dataclass
 class Setup:
     title: str = "meeting"
     room: bool = False
+    hybrid: bool = False
     app_pid: int | None = None  # call audio: the window's process; None = whole system mix
     app_binary: str = ""
     app_title: str = ""
@@ -47,6 +74,8 @@ class Setup:
             argv.append("--room")
         elif self.app_pid:
             argv += ["--app", str(self.app_pid)]
+        if self.hybrid:
+            argv.append("--hybrid")
         if self.mic:
             argv += ["--mic", self.mic]
         if self.screen != "off":
@@ -68,6 +97,8 @@ class Setup:
             audio = f"Call audio from {short(self.app_title) or self.app_binary}"
         else:
             audio = "Microphone and all system audio"
+        if self.hybrid:
+            audio = f"Hybrid meeting · room mic + {'call app' if self.app_pid else 'system audio'}"
         screen = {
             "off": "no screen",
             "window": "the call window"
@@ -114,9 +145,19 @@ def knowledge_bases(config: Path = CONFIG) -> list[str]:
     return [f for f in dict.fromkeys(found) if Path(f).is_dir()]
 
 
+def selected_mic(mic: str, mics: list[dict]) -> dict | None:
+    return next((m for m in mics if (m["name"] == mic if mic else m.get("default"))), None)
+
+
 def mic_name(mic: str, mics: list[dict]) -> str:
-    chosen = next((m for m in mics if (m["name"] == mic if mic else m["default"])), None)
+    chosen = selected_mic(mic, mics)
     return chosen["description"] if chosen else mic or "System default"
+
+
+def room_mic(mics: list[dict]) -> str:
+    internal = [m for m in mics if m.get("internal")]
+    chosen = next((m for m in internal if not m.get("muted")), internal[0] if internal else None)
+    return chosen["name"] if chosen else ""
 
 
 def short(title: str) -> str:
@@ -170,8 +211,8 @@ def refresh_for_today(setup: Setup, targets: dict) -> tuple[Setup, list[str]]:
     if setup.screen == "monitor" and monitors and setup.monitor not in monitors:
         setup.monitor = monitors[0]
     if setup.mic and setup.mic not in {m["name"] for m in targets["mics"]}:
-        setup.mic = ""
-        notes.append("The last microphone is not connected; using the default one.")
+        setup.mic = room_mic(targets["mics"]) if setup.room or setup.hybrid else ""
+        notes.append(f"The last microphone is unavailable. Using {mic_name(setup.mic, targets['mics'])}.")
     return setup, notes
 
 
