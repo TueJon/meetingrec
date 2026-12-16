@@ -50,6 +50,11 @@ from gui_model import (  # noqa: E402
 APP_ID = "io.github.tuejon.meetingrec"
 _PREVIEW_LEVEL = re.compile(r"rms=\(GValueArray\)< ([^,>]+).*?peak=\(GValueArray\)< ([^,>]+)")
 _STAGE = re.compile(r"^\[(\w+)\]")
+_SCREEN_STATUS = {
+    "waiting": "Recording audio · choose the screen to share",
+    "recording": "Recording audio and screen",
+    "off": "Recording audio only",
+}
 HINT_NEW_SECONDS = 20
 CSS = """
 .hint-chip { border-radius: 6px; padding: 2px 8px; font-size: 0.75em; font-weight: 700; }
@@ -838,6 +843,8 @@ class Window(Adw.ApplicationWindow):
                 signal_state.started = self.capture_started
             self.status.set_text("Recording")
             self._update_track_statuses(self.capture_started)
+        elif kind == "screen" and self.state == "recording":
+            self.status.set_text(_SCREEN_STATUS[event["state"]])
         elif kind == "warning":
             if event["kind"] == "mic-dropout" and "mic-muted" in self.warnings:
                 return

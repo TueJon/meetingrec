@@ -119,6 +119,7 @@ AGENT_FILES = (
     ("notes.md", "my own notes, authoritative on names, owners and dates"),
     ("frames", "screen keyframes"),
     ("recording.mkv", "the recording"),
+    ("screen.mkv", "the screen recording"),
 )
 
 

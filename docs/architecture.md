@@ -15,8 +15,8 @@
 - `capture/apps.py`: per-application audio. A null sink is the capture bus; a watcher
   thread links the chosen process tree's playback streams into it (`pw-link`).
 - `capture/targets.py`: mics, playing apps, windows and monitors for `targets --json`.
-- `capture/recorder.py`: one `gst-launch-1.0 -e` pipeline writes `recording.mka` or
-  `recording.mkv`. Audio tracks are tagged by role and the stream indices are mapped
+- `capture/recorder.py`: one `gst-launch-1.0 -e` pipeline writes `recording.mka`; a second
+  writes `screen.mkv` once the screen is chosen, with its start offset in `meeting.json`. Audio tracks are tagged by role and the stream indices are mapped
   from those tags after recording. Online calls use `mic` + `system`, room meetings
   use `room`, and hybrid meetings use `room` + `system`. `audiorate` keeps dropouts
   as silence; `level` messages (`gst-launch -m`) feed

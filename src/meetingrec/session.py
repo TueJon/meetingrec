@@ -4,7 +4,8 @@ Layout written by `meetingrec record`:
 
     <out_root>/<YYYY-MM-DD_HHMMSS>_<slug>/
         meeting.json        metadata (this module)
-        recording.mkv       screen video + audio tracks  (or recording.mka, audio only)
+        recording.mka       audio tracks
+        screen.mkv          optional screen video (older meetings: recording.mkv holds both)
         notes.md            optional, user-written; authoritative for the summary
         work/               derived 16 kHz WAVs per track (safe to delete)
         transcript.*        render.py
@@ -49,6 +50,7 @@ class VideoMeta:
     file: str
     source_type: str  # "window" | "monitor"
     fps: int
+    offset: float = 0.0  # seconds on the meeting timeline at which the video starts
 
 
 @dataclass

@@ -29,7 +29,6 @@ def cli(ctx: click.Context, config_path: Path | None) -> None:
 
 
 def _record(cfg, title: str, out_root: Path | None, events: bool, **options) -> Session:
-    from .capture.portal import ScreenCastCancelled
     from .capture.recorder import json_event, print_event, record
 
     hints_in = options.pop("hints_in")
@@ -39,8 +38,6 @@ def _record(cfg, title: str, out_root: Path | None, events: bool, **options) -> 
     session = Session.create(out_root or cfg.out_root, title, dt.datetime.now().astimezone())
     try:
         record(session, cfg, emit=emit, **options)
-    except ScreenCastCancelled:
-        raise click.ClickException("screen selection cancelled; nothing was recorded") from None
     except RuntimeError:
         if not any(session.dir.iterdir()):
             session.dir.rmdir()

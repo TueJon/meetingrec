@@ -16,7 +16,7 @@ unless you pick cloud transcription (Gemini 3.5 Transcribe on Google Cloud).
 ~/Recordings/meetings/2026-10-08_141500_kickoff/
   meeting.json      start time, tracks, sources
   recording.mka     mic + system audio as two separate FLAC tracks
-  recording.mkv     … plus the screen as H.264 when recorded with --screen
+  screen.mkv        the screen as H.264 when recorded with --screen
   notes.md          optional; your own notes, treated as authoritative by the summary
   transcript.md     speaker-labelled transcript with timestamps
   transcript.{txt,srt,vtt,json}
@@ -33,10 +33,11 @@ unless you pick cloud transcription (Gemini 3.5 Transcribe on Google Cloud).
    linked to that app's playback streams, so music or videos elsewhere stay out. With
    `--room` (in-person meetings), only the microphone is recorded. Capture dropouts
    become silence instead of shifting the timeline, and a mic that delivers nothing
-   (muted, or stalling under load) is reported while you record. With `--screen`, it also writes the screen, encoded with
+   (muted, or stalling under load) is reported while you record. With `--screen`, a second pipeline writes the screen, encoded with
    NVENC or x264: the PipeWire stream from the xdg-desktop-portal ScreenCast API, or
-   `ximagesrc` on X11 sessions. All tracks
-   share one clock, so audio, video and transcript timestamps line up exactly.
+   `ximagesrc` on X11 sessions. Audio starts
+   at once and never waits for the screen choice; the screen's start offset is stored, so
+   keyframes and transcript timestamps line up.
 2. **Transcribe**: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs
    `large-v3` on each track (`--fast` uses `large-v3-turbo`), with Silero VAD, word
    timestamps, and your glossary as hotwords. The room mic in `--room` and `--hybrid`

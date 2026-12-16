@@ -1,4 +1,8 @@
 import stat
+import threading
+from collections import deque
+from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -64,3 +68,38 @@ def test_token_roundtrip_is_private(tmp_path):
     assert portal.read_token(path) == "def"
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert not path.with_name("token.tmp").exists()
+
+
+class FakeConn:
+    unique_name = ":1.5"
+
+    def __init__(self, replies):
+        self.replies = replies
+
+    def send_and_get_reply(self, _msg):
+        return SimpleNamespace(body=())
+
+    def filter(self, _rule):
+        return nullcontext(deque())
+
+    def recv_until_filtered(self, _queue, *, timeout):
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(body=reply)
+
+
+def request(conn, stop):
+    return portal._request(conn, "CreateSession", "a{sv}", ({},), "t", stop)
+
+
+def test_request_returns_the_first_response_after_waiting():
+    conn = FakeConn([TimeoutError(), (0, {"session_handle": ("s", "/s")})])
+    assert request(conn, threading.Event()) == {"session_handle": ("s", "/s")}
+
+
+def test_request_gives_up_when_the_recording_stops():
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(portal.ScreenCastCancelled):
+        request(FakeConn([]), stop)

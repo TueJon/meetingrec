@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ SESSION_IFACE = "org.freedesktop.portal.Session"
 SOURCE_TYPES: dict[str, int] = {"monitor": 1, "window": 2}
 CURSOR_EMBEDDED = 2
 PERSIST_UNTIL_REVOKED = 2
+STOP_POLL_SECONDS = 0.5
 
 _SCREENCAST = DBusAddress(PORTAL_PATH, BUS_NAME, SCREENCAST_IFACE)
 _PROPERTIES = "org.freedesktop.DBus.Properties"
@@ -134,17 +136,20 @@ def _call(conn: DBusConnection, method: str, signature: str, body: tuple) -> Any
 
 
 def _request(
-    conn: DBusConnection, method: str, signature: str, body: tuple, token: str
+    conn: DBusConnection, method: str, signature: str, body: tuple, token: str, stop: threading.Event
 ) -> dict[str, tuple[str, Any]]:
-    """Call a portal method and wait for its Request.Response (no timeout: the user may take minutes)."""
+    """Call a portal method and wait for its Request.Response until `stop` (the user may take minutes)."""
     path = request_path(conn.unique_name, token)
     rule = MatchRule(type="signal", interface=REQUEST_IFACE, member="Response", path=path)
     conn.send_and_get_reply(message_bus.AddMatch(rule))
     with conn.filter(rule) as matches:
         _call(conn, method, signature, body)
-        while not matches:
-            conn.recv_until_filtered(matches)
-        code, results = matches.popleft().body
+        while True:
+            if stop.is_set():
+                raise ScreenCastCancelled("the recording stopped before a screen was chosen")
+            with suppress(TimeoutError):
+                code, results = conn.recv_until_filtered(matches, timeout=STOP_POLL_SECONDS).body
+                break
     conn.send_and_get_reply(message_bus.RemoveMatch(rule))
     check_response(code)
     return results
@@ -155,7 +160,7 @@ def _token() -> str:
 
 
 @contextmanager
-def screencast(source: Source, token_path: Path) -> Iterator[ScreenCast]:
+def screencast(source: Source, token_path: Path, stop: threading.Event) -> Iterator[ScreenCast]:
     conn = open_dbus_connection(bus="SESSION", enable_fds=True)
     session_handle: str | None = None
     fd: int | None = None
@@ -168,17 +173,18 @@ def screencast(source: Source, token_path: Path) -> Iterator[ScreenCast]:
             "a{sv}",
             ({"handle_token": ("s", token), "session_handle_token": ("s", _token())},),
             token,
+            stop,
         )
         session_handle = results["session_handle"][1]
 
         token = _token()
         restore = read_token(token_path) if source == "monitor" else None
         opts = select_sources_options(source, token, cursor_modes=cursor_modes, restore_token=restore)
-        _request(conn, "SelectSources", "oa{sv}", (session_handle, opts), token)
+        _request(conn, "SelectSources", "oa{sv}", (session_handle, opts), token, stop)
 
         token = _token()
         results = _request(
-            conn, "Start", "osa{sv}", (session_handle, "", {"handle_token": ("s", token)}), token
+            conn, "Start", "osa{sv}", (session_handle, "", {"handle_token": ("s", token)}), token, stop
         )
         node_id, width, height, new_token = parse_start_results(results)
         if source == "monitor" and new_token:
