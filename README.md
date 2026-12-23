@@ -161,6 +161,18 @@ meetingrec replay <dir> --out /tmp/try --hints-in ~/notes     # … and keep hin
 meetingrec review-hints <dir> --hints-in ~/notes              # write live/review.md again
 ```
 
+### Speaker names from Teams
+
+With the Chrome extension in `extension/`, call recordings get the names Teams shows,
+also without the `diarize` extra. Install it once in the Chrome profile that runs Teams:
+`chrome://extensions` → Developer mode → Load unpacked → the `extension` folder, then
+reload Teams. The recorder says "Speaker names are coming in from Teams" when it works.
+
+Limits: Teams in the browser or as a Chrome app only, not in a picture-in-picture window.
+Only people with a tile on the current page are seen, and everyone in a meeting room has the
+room's name. Two people talking at once can be mixed up. A stored voiceprint wins over the
+Teams name.
+
 Name a speaker once and they are recognized in later meetings:
 
 ```bash
@@ -245,6 +257,8 @@ This tool records conversations. Tell participants and follow your local law.
   monitor and records everything that appears on it, including notifications. On X11 the
   window is clicked and the monitor typed in the terminal; the monitor is remembered in
   `~/.local/share/meetingrec/x11-monitor` (delete it to choose again).
+- The extension reads only the names of the people speaking on the Teams page and sends them
+  to a recorder on this computer. They are stored in `speaking.jsonl` in the meeting directory.
 - `--app` records only the chosen process tree. A browser is one app: Teams in Chrome
   brings every Chrome tab's sound along, but not other browsers or apps.
 - Voiceprints are biometric data. They are stored in

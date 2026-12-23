@@ -6,6 +6,7 @@ Layout written by `meetingrec record`:
         meeting.json        metadata (this module)
         recording.mka       audio tracks
         screen.mkv          optional screen video (older meetings: recording.mkv holds both)
+        speaking.jsonl      optional, who spoke when according to Teams (capture/speaking.py)
         notes.md            optional, user-written; authoritative for the summary
         work/               derived 16 kHz WAVs per track (safe to delete)
         transcript.*        render.py
@@ -28,6 +29,7 @@ from pathlib import Path
 from .model import TrackRole
 
 META_FILE = "meeting.json"
+SPEAKING_FILE = "speaking.jsonl"
 LEGACY_AUDIO = "audio.wav"
 _DIR_TS = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{6})")
 

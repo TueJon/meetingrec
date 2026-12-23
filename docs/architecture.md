@@ -21,6 +21,10 @@
   use `room`, and hybrid meetings use `room` + `system`. `audiorate` keeps dropouts
   as silence; `level` messages (`gst-launch -m`) feed
   live meters and the dropout check; `--events` prints them as JSON lines.
+- `capture/speaking.py`: a listener on 127.0.0.1 while a call is recorded. The Chrome extension
+  (`extension/`) posts who is speaking on the Teams page, read from the `::before` opacity of
+  `voice-level-stream-outline`; rows go to `speaking.jsonl` on the meeting timeline. Only the
+  extension's own origin is accepted.
 - `gui.py`: GTK 4 / libadwaita window, run by the system Python (`gui_launcher.py`); it
   imports nothing from the package and drives the CLI (`targets --json`, `--events`).
 - `transcribe.py`: faster-whisper per track (no VAD on a `room` track), plus echo
@@ -39,6 +43,8 @@ rewrite it, change its kind or park it for later. Each look is a line in
   of speakers per word. Hybrid meetings diarize both tracks with distinct labels.
 - `speakers.py`: the voiceprint DB (`~/.local/share/meetingrec/voices.json`) and
   naming.
+- `meeting_app.py`: names from `speaking.jsonl`. They name unnamed pyannote clusters, or label
+  the words directly when there are none.
 - `render.py`: the transcript outputs and `transcript_lines()`, which the summary
   consumes.
 - `visual.py`: screen keyframes for the summary.

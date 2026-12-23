@@ -845,6 +845,8 @@ class Window(Adw.ApplicationWindow):
             self._update_track_statuses(self.capture_started)
         elif kind == "screen" and self.state == "recording":
             self.status.set_text(_SCREEN_STATUS[event["state"]])
+        elif kind == "speaker-names" and self.state == "recording":
+            self.status.set_text("Recording, with speaker names from Teams")
         elif kind == "warning":
             if event["kind"] == "mic-dropout" and "mic-muted" in self.warnings:
                 return

@@ -20,15 +20,15 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import __version__
 from .. import live as live_mode
 from ..config import Config
-from ..session import Session, TrackMeta, VideoMeta
-from . import apps, x11
+from ..session import SPEAKING_FILE, Session, TrackMeta, VideoMeta
+from . import apps, speaking, x11
 from .portal import restore_token_path, screencast
 
 AUDIO_ROLES = ("mic", "system", "room")
@@ -330,6 +330,8 @@ class Health:
 def print_event(event: dict) -> None:
     if event["event"] == "warning":
         print(f"warning: {event['message']}", file=sys.stderr, flush=True)
+    elif event["event"] == "speaker-names":
+        print("Speaker names are coming in from Teams.", flush=True)
     elif event["event"] == "transcript":
         sys.stdout.write(f"  {event['speaker']}: {event['text']}\n")
         sys.stdout.flush()
@@ -603,11 +605,16 @@ def _capture(
     health = Health(emit, mic_role=roles[0])
     live = start_live(roles)
     started = time.monotonic()
+    epoch = time.time()
     child = _Child(argv, health, session.work_dir / "capture.log")
     emit({"event": "recording", "dir": str(session.dir), "tracks": roles})
     print("Recording. Ctrl+C to stop.", flush=True)
     screen = start_screen(started)
-    code = child.run()
+    listening = (
+        speaking.listen(session.path(SPEAKING_FILE), epoch, emit) if "system" in roles else nullcontext()
+    )
+    with listening:
+        code = child.run()
     if screen:
         screen[0].set()
         screen[1].join(timeout=2 * FINALIZE_TIMEOUT)
