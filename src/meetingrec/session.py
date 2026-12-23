@@ -4,7 +4,9 @@ Layout written by `meetingrec record`:
 
     <out_root>/<YYYY-MM-DD_HHMMSS>_<slug>/
         meeting.json        metadata (this module)
-        recording.mkv       screen video + audio tracks  (or recording.mka, audio only)
+        recording.mka       audio tracks
+        screen.mkv          optional screen video (older meetings: recording.mkv holds both)
+        speaking.jsonl      optional, who spoke when according to the meeting app (capture/speaking.py)
         notes.md            optional, user-written; authoritative for the summary
         work/               derived 16 kHz WAVs per track (safe to delete)
         transcript.*        render.py
@@ -27,6 +29,7 @@ from pathlib import Path
 from .model import TrackRole
 
 META_FILE = "meeting.json"
+SPEAKING_FILE = "speaking.jsonl"
 LEGACY_AUDIO = "audio.wav"
 _DIR_TS = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{6})")
 
@@ -49,6 +52,7 @@ class VideoMeta:
     file: str
     source_type: str  # "window" | "monitor"
     fps: int
+    offset: float = 0.0  # seconds on the meeting timeline at which the video starts
 
 
 @dataclass
@@ -59,7 +63,7 @@ class MeetingMeta:
     tracks: list[TrackMeta] = field(default_factory=list)
     video: VideoMeta | None = None
     recorder_version: str = ""
-    mode: str = "call"  # "call": mic + remote audio; "room": one mic for everyone present
+    mode: str = "call"
     app: str = ""  # the application whose audio is the system track; "" = the whole system mix
     mic_dropout_seconds: float | None = None
 

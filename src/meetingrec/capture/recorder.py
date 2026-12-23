@@ -1,7 +1,8 @@
-"""Record mic + system (or one app's) audio (+ optional screen) into one Matroska file with GStreamer.
+"""Record mic + system (or one app's) audio, and optionally the screen, with GStreamer.
 
-One `gst-launch-1.0` process owns every track, so all of them share one clock and
-start at the same instant: that is what keeps audio and video in sync. `audiorate`
+One `gst-launch-1.0` process owns every audio track, so all of them share one clock and
+start at the same instant. The screen is a second process that joins once the user has
+chosen what to share: audio never waits for it, and its start offset is stored. `audiorate`
 turns capture dropouts into silence instead of holes, so a stalled mic cannot shift
 the timeline, and `level` reports each track's loudness for live meters and the
 dropout check.
@@ -19,15 +20,16 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import __version__
+from .. import live as live_mode
 from ..config import Config
-from ..session import Session, TrackMeta, VideoMeta
-from . import apps, x11
-from .portal import ScreenCastCancelled, restore_token_path, screencast
+from ..session import SPEAKING_FILE, Session, TrackMeta, VideoMeta
+from . import apps, speaking, x11
+from .portal import restore_token_path, screencast
 
 AUDIO_ROLES = ("mic", "system", "room")
 FINALIZE_TIMEOUT = 30
@@ -45,6 +47,7 @@ DROPOUT_WINDOW_SECONDS = 10.0
 WARN_EVERY_SECONDS = 30.0
 MIN_FILE_BYTES = 1024
 KEYFRAME_SECONDS = 10
+LIVE_JOIN_TIMEOUT = 60
 VIDEO_BITRATE_KBPS = 400
 
 
@@ -139,7 +142,27 @@ def encoder_args(encoder: str, fps: int) -> list[str]:
     raise ValueError(f"unsupported video encoder {encoder!r} (use auto, nvh264enc or x264enc)")
 
 
-def _audio_branch(source: str, role: str) -> list[str]:
+def _live_branch(role: str, live: Path) -> list[str]:
+    return [
+        f"tee_{role}.",
+        "!",
+        "queue",
+        "leaky=downstream",
+        "!",
+        "audioconvert",
+        "!",
+        "audioresample",
+        "!",
+        "audio/x-raw,format=S16LE,rate=16000,channels=1",
+        "!",
+        "filesink",
+        f"location={live / (role + '.pcm')}",
+        "buffer-mode=unbuffered",
+    ]
+
+
+def _audio_branch(source: str, role: str, live: Path | None = None) -> list[str]:
+    tee = ["tee", f"name=tee_{role}", "!", "queue", "!"] if live else []
     return [
         "pulsesrc",
         f"device={source}",
@@ -164,12 +187,14 @@ def _audio_branch(source: str, role: str) -> list[str]:
         f"name=level_{role}",
         f"interval={LEVEL_INTERVAL_NS}",
         "!",
+        *tee,
         "flacenc",
         "!",
         "taginject",
         f"tags=title={role}",
         "!",
         "mux.",
+        *(_live_branch(role, live) if live else []),
     ]
 
 
@@ -199,18 +224,22 @@ def _video_branch(video: VideoSpec) -> list[str]:
     ]
 
 
+def build_video_pipeline(video: VideoSpec, output: Path) -> list[str]:
+    mux = ["matroskamux", "name=mux", "!", "filesink", f"location={output}"]
+    return ["gst-launch-1.0", "-e", *mux, *_video_branch(video)]
+
+
 def build_pipeline(
     *,
     audio: list[tuple[str, str]],
     output: Path,
-    video: VideoSpec | None = None,
+    live: Path | None = None,
 ) -> list[str]:
-    """`audio` is (role, pulse source) per track, in stream order. `-m` prints the level messages."""
+    """`audio` is (role, pulse source) per track, in stream order. `-m` prints the level messages.
+    With `live`, each track is also written there as 16 kHz PCM for the live transcript."""
     argv = ["gst-launch-1.0", "-m", "-e", "matroskamux", "name=mux", "!", "filesink", f"location={output}"]
     for role, source in audio:
-        argv += _audio_branch(source, role)
-    if video:
-        argv += _video_branch(video)
+        argv += _audio_branch(source, role, live)
     return argv
 
 
@@ -250,6 +279,7 @@ def probe_file(path: Path) -> dict:
 # ---- live levels and capture health -------------------------------------------
 
 Emit = Callable[[dict], None]
+Worker = tuple[threading.Event, threading.Thread]
 
 _LEVEL_LINE = re.compile(
     r'element "level_(\w+)" \(element\): level, '
@@ -300,10 +330,19 @@ class Health:
 def print_event(event: dict) -> None:
     if event["event"] == "warning":
         print(f"warning: {event['message']}", file=sys.stderr, flush=True)
+    elif event["event"] == "speaker-names":
+        print(f"Speaker names are coming in from {event['app']}.", flush=True)
+    elif event["event"] == "transcript":
+        sys.stdout.write(f"  {event['speaker']}: {event['text']}\n")
+        sys.stdout.flush()
+    elif event["event"] == "hint":
+        sys.stdout.write(f"\n>>> {event['kind'].upper()}: {event['text']}\n    ({event['source']})\n\n")
+        sys.stdout.flush()
 
 
 def json_event(event: dict) -> None:
-    print(json.dumps(event), flush=True)
+    sys.stdout.write(json.dumps(event) + "\n")
+    sys.stdout.flush()
 
 
 # ---- process control ----------------------------------------------------------
@@ -313,9 +352,9 @@ class _Child:
     """gst-launch in its own session, so the terminal's Ctrl+C reaches only us and
     the child gets exactly one SIGINT (which `-e` turns into EOS)."""
 
-    def __init__(self, argv: list[str], fds: tuple[int, ...], health: Health, log: Path) -> None:
+    def __init__(self, argv: list[str], health: Health, log: Path) -> None:
         self.proc = subprocess.Popen(
-            argv, pass_fds=fds, start_new_session=True, stdout=subprocess.PIPE, text=True, bufsize=1
+            argv, start_new_session=True, stdout=subprocess.PIPE, text=True, bufsize=1
         )
         self._reader = threading.Thread(target=self._read, args=(health, log), daemon=True)
         self._reader.start()
@@ -371,6 +410,23 @@ class _Child:
                 continue  # already stopping; a second Ctrl+C changes nothing
 
 
+# ---- live mode ----------------------------------------------------------------
+
+
+def _start_live(session: Session, cfg: Config, directory: Path, roles: list[str], emit: Emit) -> Worker:
+    stop = threading.Event()
+
+    def work() -> None:
+        try:
+            live_mode.run(directory, cfg, title=session.meta.title, roles=roles, stop=stop, emit=emit)
+        except Exception as exc:  # live mode must never end the recording
+            emit({"event": "warning", "kind": "live-failed", "message": f"live mode stopped: {exc}"})
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return stop, thread
+
+
 # ---- entry point ------------------------------------------------------------
 
 
@@ -390,14 +446,14 @@ def pipewire_source(fd: int, node_id: int, fps: int) -> list[str]:
 
 @contextmanager
 def _screen_source(
-    screen: str, fps: int, window_id: int | None, monitor: str | None
+    screen: str, fps: int, window_id: int | None, monitor: str | None, stop: threading.Event
 ) -> Iterator[tuple[list[str], int, int, str, tuple[int, ...]]]:
     """(gst source elements, width, height, source type, fds to pass to gst-launch)."""
     if x11.is_x11_session():
         picked = x11.capture(screen, window_id=window_id, monitor=monitor)
         yield picked.source, picked.width, picked.height, picked.source_type, ()
         return
-    with screencast(screen, restore_token_path()) as sc:
+    with screencast(screen, restore_token_path(), stop) as sc:
         yield (
             pipewire_source(sc.fd, sc.node_id, fps),
             sc.width or 1920,
@@ -405,6 +461,61 @@ def _screen_source(
             sc.source_type,
             (sc.fd,),
         )
+
+
+def _start_screen(
+    session: Session,
+    cfg: Config,
+    screen: str,
+    window_id: int | None,
+    monitor: str | None,
+    started: float,
+    emit: Emit,
+) -> Worker:
+    stop = threading.Event()
+    output = session.path("screen.mkv")
+
+    def capture() -> None:
+        fps = cfg.capture.video_fps
+        encoder = resolve_encoder(cfg.capture.video_encoder)
+        with _screen_source(screen, fps, window_id, monitor, stop) as (source, width, height, kind, fds):
+            argv = build_video_pipeline(VideoSpec(source, width, height, fps, encoder), output)
+            with (session.work_dir / "screen.log").open("w") as log:
+                proc = subprocess.Popen(
+                    argv, pass_fds=fds, start_new_session=True, stdout=log, stderr=subprocess.STDOUT
+                )
+            session.meta.video = VideoMeta(output.name, kind, fps, round(time.monotonic() - started, 2))
+            session.save()
+            print(f"screen: {kind} {width}x{height} @ {fps} fps ({encoder})", flush=True)
+            emit({"event": "screen", "state": "recording"})
+            while proc.poll() is None and not stop.wait(0.5):
+                pass
+            ended_early = not stop.is_set()
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGINT)
+            try:
+                proc.wait(timeout=FINALIZE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        if not output.exists() or output.stat().st_size < MIN_FILE_BYTES:
+            session.meta.video = None
+        if ended_early:
+            raise RuntimeError(f"capture ended early (log: {session.work_dir / 'screen.log'})")
+
+    def work() -> None:
+        emit({"event": "screen", "state": "waiting"})
+        try:
+            capture()
+        except Exception as exc:  # the screen must never end the audio recording
+            if not stop.is_set():
+                emit({"event": "screen", "state": "off"})
+                message = f"The screen is not recorded, audio continues: {exc}"
+                emit({"event": "warning", "kind": "screen-failed", "message": message})
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return stop, thread
 
 
 def record(
@@ -416,24 +527,30 @@ def record(
     system: str | None,
     app: str | None = None,
     room: bool = False,
+    hybrid: bool = False,
     window_id: int | None = None,
     monitor: str | None = None,
+    live: bool = False,
     emit: Emit = print_event,
 ) -> None:
     """Room mode records the microphone alone; `app` records one application instead of the system mix."""
-    if room and (app or system):
-        raise RuntimeError("room mode records the microphone only; drop --app/--system")
+    if room and (app or system or hybrid):
+        raise RuntimeError("room mode records the microphone only; drop --app/--system/--hybrid")
     if app and system:
         raise RuntimeError("--app and --system are alternatives")
-    output = session.path("recording.mkv" if screen else "recording.mka")
+    output = session.path("recording.mka")
+    live_dir = live_mode.live_dir(session.dir) if live else None
+    if live_dir:
+        live_dir.mkdir()
     session.meta.recorder_version = __version__
-    session.meta.mode = "room" if room else "call"
+    session.meta.mode = "room" if room else "hybrid" if hybrid else "call"
     mic_src = resolve_mic(cfg, mic)
+    mic_role = "room" if room or hybrid else "mic"
     if _pactl("get-source-mute", mic_src).strip().endswith("yes"):
         emit({"event": "warning", "kind": "mic-muted", "message": "The microphone is muted."})
 
     with ExitStack() as stack:
-        audio = [("room" if room else "mic", mic_src)]
+        audio = [(mic_role, mic_src)]
         if app:
             selector = apps.AppSelector.parse(app)
             bus = stack.enter_context(apps.tap(selector))
@@ -459,41 +576,51 @@ def record(
         for role, src in audio:
             print(f"{role + ':':8}{src}")
 
-        if not screen:
-            print(f"screen: off\nfile:   {output}")
-            _capture(session, build_pipeline(audio=audio, output=output), output, (), emit)
-            return
-
-        encoder = resolve_encoder(cfg.capture.video_encoder)
+        print(f"screen: {screen or 'off'}\nfile:   {output}")
         if screen == "monitor":
             print("Privacy: everything shown on the selected monitor is recorded, including notifications.")
-        try:
-            with _screen_source(screen, cfg.capture.video_fps, window_id, monitor) as (
-                source,
-                width,
-                height,
-                source_type,
-                fds,
-            ):
-                video = VideoSpec(source, width, height, cfg.capture.video_fps, encoder)
-                session.meta.video = VideoMeta(file=output.name, source_type=source_type, fps=video.fps)
-                print(f"screen: {source_type} {video.width}x{video.height} @ {video.fps} fps ({encoder})")
-                print(f"file:   {output}")
-                _capture(session, build_pipeline(audio=audio, output=output, video=video), output, fds, emit)
-        except ScreenCastCancelled:
-            session.dir.rmdir()  # nothing was recorded
-            raise
+        _capture(
+            session,
+            build_pipeline(audio=audio, output=output, live=live_dir),
+            output,
+            emit,
+            start_live=lambda roles: _start_live(session, cfg, live_dir, roles, emit) if live_dir else None,
+            start_screen=lambda started: (
+                _start_screen(session, cfg, screen, window_id, monitor, started, emit) if screen else None
+            ),
+        )
 
 
-def _capture(session: Session, argv: list[str], output: Path, fds: tuple[int, ...], emit: Emit) -> None:
+def _capture(
+    session: Session,
+    argv: list[str],
+    output: Path,
+    emit: Emit,
+    start_live: Callable[[list[str]], Worker | None],
+    start_screen: Callable[[float], Worker | None],
+) -> None:
     session.meta.started_at = _now()
     session.save()  # a crash still leaves usable metadata
     roles = [t.role for t in session.meta.tracks]
     health = Health(emit, mic_role=roles[0])
-    child = _Child(argv, fds, health, session.work_dir / "capture.log")
-    emit({"event": "recording", "dir": str(session.dir), "tracks": roles, "video": bool(session.meta.video)})
+    live = start_live(roles)
+    started = time.monotonic()
+    epoch = time.time()
+    child = _Child(argv, health, session.work_dir / "capture.log")
+    emit({"event": "recording", "dir": str(session.dir), "tracks": roles})
     print("Recording. Ctrl+C to stop.", flush=True)
-    code = child.run()
+    screen = start_screen(started)
+    listening = (
+        speaking.listen(session.path(SPEAKING_FILE), epoch, emit) if "system" in roles else nullcontext()
+    )
+    with listening:
+        code = child.run()
+    if screen:
+        screen[0].set()
+        screen[1].join(timeout=2 * FINALIZE_TIMEOUT)
+    if live:
+        live[0].set()
+        live[1].join(timeout=LIVE_JOIN_TIMEOUT)
     session.meta.ended_at = _now()
     session.meta.mic_dropout_seconds = round(health.dropout_seconds, 1)
     session.save()

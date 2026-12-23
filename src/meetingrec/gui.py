@@ -14,31 +14,65 @@ import signal
 import subprocess
 import sys
 import threading
+import time
+from dataclasses import replace
 from pathlib import Path
 
 import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))  # run as a script under `python -I`
 from gui_model import (  # noqa: E402
+    CALL_SIGNAL_WAIT,
     METER_FLOOR_DB,
+    MIC_SIGNAL_WAIT,
+    AudioSignal,
+    MeetingView,
+    age_text,
     agent_prompt,
     call_candidates,
     db_fraction,
     entry_title,
     fetch_targets,
+    knowledge_bases,
     load_setup,
     mic_name,
     refresh_for_today,
+    room_mic,
     save_setup,
+    selected_mic,
+    source_label,
+    source_path,
 )
 
 APP_ID = "io.github.tuejon.meetingrec"
-_PREVIEW_LEVEL = re.compile(r"rms=\(GValueArray\)< ([^,>]+)")
+_PREVIEW_LEVEL = re.compile(r"rms=\(GValueArray\)< ([^,>]+).*?peak=\(GValueArray\)< ([^,>]+)")
 _STAGE = re.compile(r"^\[(\w+)\]")
+_APP_LOOK = {
+    "waiting": ("content-loading-symbolic", "dim-label"),
+    "ok": ("object-select-symbolic", "success"),
+    "problem": ("dialog-warning-symbolic", "warning"),
+}
+_SCREEN_STATUS = {
+    "waiting": "Recording audio · choose the screen to share",
+    "recording": "Recording audio and screen",
+    "off": "Recording audio only",
+}
+HINT_NEW_SECONDS = 20
+CSS = """
+.hint-chip { border-radius: 6px; padding: 2px 8px; font-size: 0.75em; font-weight: 700; }
+.hint-answer { background: @success_bg_color; color: @success_fg_color; }
+.hint-ask { background: @accent_bg_color; color: @accent_fg_color; }
+.hint-contradiction { background: @error_bg_color; color: @error_fg_color; }
+.hint-remind { background: @warning_bg_color; color: @warning_fg_color; }
+.hint-mention { background: alpha(currentColor, 0.15); }
+.hint-new { background: alpha(@accent_bg_color, 0.14); }
+.hint-source { padding: 0 6px; min-height: 0; font-size: 0.8em; font-weight: 400; }
+.hint-vote { padding: 0 6px; min-height: 0; }
+"""
 # ---- small widget helpers ----------------------------------------------------
 
 
@@ -113,8 +147,8 @@ class Meter(Gtk.Box):
 class MicPreview:
     """A throwaway gst pipeline that meters one source while the user picks a microphone."""
 
-    def __init__(self, meter: Meter) -> None:
-        self.meter = meter
+    def __init__(self, on_level) -> None:
+        self.on_level = on_level
         self.proc: subprocess.Popen | None = None
 
     def start(self, source: str) -> None:
@@ -130,14 +164,17 @@ class MicPreview:
         for line in proc.stdout:
             match = _PREVIEW_LEVEL.search(line)
             if match:
-                GLib.idle_add(self.meter.set_db, float(match[1]))
+                GLib.idle_add(self._level, proc, float(match[1]), float(match[2]))
+
+    def _level(self, proc: subprocess.Popen, rms: float, peak: float) -> None:
+        if self.proc is proc:
+            self.on_level(rms, peak)
 
     def stop(self) -> None:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             self.proc.wait(timeout=5)
         self.proc = None
-        self.meter.set_db(METER_FLOOR_DB)
 
 
 # ---- the window ---------------------------------------------------------------
@@ -158,7 +195,15 @@ class Window(Adw.ApplicationWindow):
         self.set_content(self.toasts)
         self.preview: MicPreview | None = None
         self.connect("close-request", self._on_close)
+        styles = Gtk.CssProvider()
+        styles.load_from_string(CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), styles, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
         self.nav.add(self._home_page())
+        self.nav.connect(
+            "popped", lambda *_: self.nav.get_visible_page().get_tag() == "home" and self._refresh_home_live()
+        )
 
     # ---- data
 
@@ -198,6 +243,7 @@ class Window(Adw.ApplicationWindow):
             label=self.setup.describe(), wrap=True, max_width_chars=60, justify=Gtk.Justification.CENTER
         )
         self.quick_label.add_css_class("dim-label")
+        self.home_live = Adw.PreferencesGroup()
         folder = Gtk.Button(label="Open recordings folder", halign=Gtk.Align.CENTER)
         folder.add_css_class("flat")
         folder.connect("clicked", lambda *_: self._load_targets() and self._open(self.targets["out_root"]))
@@ -206,12 +252,51 @@ class Window(Adw.ApplicationWindow):
             heading,
             intro,
             group,
+            self.home_live,
             pill("Quick start", "suggested-action", self._quick_start),
             self.quick_label,
             pill("Set up recording…", None, self._wizard),
             folder,
         )
+        self.home_live_rows: list[Adw.PreferencesRow] = []
+        self._refresh_home_live()
         return page("Meeting recorder", body, "home")
+
+    def _refresh_home_live(self) -> None:
+        for row in self.home_live_rows:
+            self.home_live.remove(row)
+        self.home_live_rows = self._live_rows()
+        for row in self.home_live_rows:
+            self.home_live.add(row)
+
+    def _live_rows(self) -> list[Adw.PreferencesRow]:
+        """The live hints switch and its knowledge base, written straight into the setup."""
+        live = Adw.SwitchRow(
+            title="Live hints",
+            subtitle="Transcribes as you talk; a quick Claude model looks things up and suggests what to "
+            "ask or mention. Keep this window off a shared screen.",
+        )
+        live.set_active(self.setup.live)
+        rows: list[Adw.PreferencesRow] = [live]
+        folders = knowledge_bases()
+
+        def sync(*_) -> None:
+            self.setup.live = live.get_active()
+            if len(rows) > 1:
+                self.setup.hints_in = folders[rows[1].get_selected()]
+            self.quick_label.set_text(self.setup.describe())
+
+        if folders:
+            research = Adw.ComboRow(
+                title="Research in", model=Gtk.StringList.new([Path(f).name for f in folders])
+            )
+            if self.setup.hints_in in folders:
+                research.set_selected(folders.index(self.setup.hints_in))
+            live.bind_property("active", research, "sensitive", GObject.BindingFlags.SYNC_CREATE)
+            research.connect("notify::selected", sync)
+            rows.append(research)
+        live.connect("notify::active", sync)
+        return rows
 
     def _title(self) -> str:
         return self.title_row.get_text().strip() or "meeting"
@@ -243,12 +328,22 @@ class Window(Adw.ApplicationWindow):
             "Everyone around one microphone. Nothing the laptop plays is recorded.",
             call_check,
         )
-        (room_check if self.setup.room else call_check).set_active(True)
+        hybrid, hybrid_check = radio_row(
+            "Hybrid meeting",
+            "People in the room and on the call. Records both on separate tracks.",
+            call_check,
+        )
+        selected = room_check if self.setup.room else hybrid_check if self.setup.hybrid else call_check
+        selected.set_active(True)
         group.add(call)
         group.add(room)
+        group.add(hybrid)
 
         def next_step() -> None:
-            self.setup.room = room_check.get_active()
+            room, hybrid = room_check.get_active(), hybrid_check.get_active()
+            if (room, hybrid) != (self.setup.room, self.setup.hybrid):
+                self.setup.mic = ""
+            self.setup.room, self.setup.hybrid = room, hybrid
             self.nav.push(self._mic_page() if self.setup.room else self._call_page())
 
         return page("Meeting type", column(group, nav_buttons(None, "Next", next_step)), "kind")
@@ -312,49 +407,86 @@ class Window(Adw.ApplicationWindow):
         return page("Call audio", column(group, nav_buttons(self.nav.pop, "Next", next_step)), "call")
 
     def _mic_page(self) -> Adw.NavigationPage:
-        group = Adw.PreferencesGroup(title="Microphone", description="Speak and watch the meter.")
-        meter = Meter("Level")
-        self.preview = MicPreview(meter)
-        mics = self.targets.get("mics", [])
+        group = Adw.PreferencesGroup(title="Microphone")
+        meter = Meter("Input level")
+        status = Gtk.Label(xalign=0, wrap=True, css_classes=["dim-label"])
+        test = AudioSignal(time.monotonic())
+
+        def on_level(rms: float, peak: float) -> None:
+            meter.set_db(rms)
+            test.update(peak, time.monotonic())
+
+        preview = self.preview = MicPreview(on_level)
+        mics = self.targets["mics"]
         names = [""] + [m["name"] for m in mics]
-        labels = ["System default"] + [
-            m["description"] + (" (default)" if m["default"] else "") for m in mics
-        ]
+        labels = [f"System default · {mic_name('', mics)}"] if selected_mic("", mics) else ["System default"]
+        labels += [m["description"] for m in mics]
         combo = Adw.ComboRow(title="Input", model=Gtk.StringList.new(labels))
-        combo.set_selected(names.index(self.setup.mic) if self.setup.mic in names else 0)
+        initial = self.setup.mic
+        if initial not in names or not initial:
+            initial = room_mic(mics) if self.setup.room or self.setup.hybrid else ""
+        combo.set_selected(names.index(initial))
         group.add(combo)
         muted = Adw.Banner(title="This microphone is muted", button_label="Unmute")
-        group_box = column(muted, group, meter)
+        group_box = column(muted, group, meter, status)
+        timer = None
 
         def current() -> str:
             return names[combo.get_selected()]
 
         def source_name() -> str:
-            return current() or next((m["name"] for m in mics if m["default"]), "")
+            mic = selected_mic(current(), mics)
+            return mic["name"] if mic else "@DEFAULT_SOURCE@"
 
-        def update(*_) -> None:
-            self.preview.start(current())
+        def update_status() -> bool:
             state = subprocess.run(
                 ["pactl", "get-source-mute", source_name()], capture_output=True, text=True
             )
-            muted.set_revealed(state.stdout.strip().endswith("yes"))
+            is_muted = state.stdout.strip().endswith("yes")
+            muted.set_revealed(is_muted)
+            signal_status = test.status(time.monotonic())
+            label = {
+                "waiting": "Speak to test this microphone.",
+                "active": "Microphone signal detected.",
+                "silent": "No signal detected. Speak near the microphone or choose another input.",
+                "stalled": "No audio data. Check the connection or choose another input.",
+            }[signal_status]
+            status.set_text("Unmute the microphone to test it." if is_muted else label)
+            return True
+
+        def update(*_) -> None:
+            nonlocal test
+            meter.set_db(METER_FLOOR_DB)
+            test = AudioSignal(time.monotonic())
+            preview.start(source_name())
+            update_status()
 
         def unmute(*_) -> None:
             subprocess.run(["pactl", "set-source-mute", source_name(), "0"], capture_output=True)
             update()
 
+        def showing(*_) -> None:
+            nonlocal timer
+            update()
+            timer = GLib.timeout_add_seconds(1, update_status)
+
+        def hidden(*_) -> None:
+            nonlocal timer
+            if timer is not None:
+                GLib.source_remove(timer)
+                timer = None
+            preview.stop()
+
         combo.connect("notify::selected", update)
         muted.connect("button-clicked", unmute)
-        update()
-        self.preview.stop()  # "showing" starts it once the page is on screen
 
         def next_step() -> None:
             self.setup.mic = current()
             self.nav.push(self._screen_page())
 
         nav_page = page("Microphone", column(group_box, nav_buttons(self.nav.pop, "Next", next_step)), "mic")
-        nav_page.connect("hidden", lambda *_: self.preview.stop())
-        nav_page.connect("showing", lambda *_: self.preview.start(current()))
+        nav_page.connect("hidden", hidden)
+        nav_page.connect("showing", showing)
         return nav_page
 
     def _screen_page(self) -> Adw.NavigationPage:
@@ -418,11 +550,22 @@ class Window(Adw.ApplicationWindow):
         return page("Screen", column(group, nav_buttons(self.nav.pop, "Next", next_step)), "screen")
 
     def _ready_page(self) -> Adw.NavigationPage:
-        group = Adw.PreferencesGroup(title="Ready")
+        group = Adw.PreferencesGroup()
         title = Adw.EntryRow(title="Title")
         title.set_text(self.setup.title if self.setup.title != "meeting" else "")
         group.add(title)
         group.add(Adw.ActionRow(title="Setup", subtitle=GLib.markup_escape_text(self.setup.describe())))
+        mics = self.targets["mics"]
+        microphone = selected_mic(self.setup.mic, mics)
+        mic_label = mic_name(self.setup.mic, mics)
+        if microphone and microphone.get("muted"):
+            mic_label += " · Muted"
+        group.add(Adw.ActionRow(title="Microphone", subtitle=GLib.markup_escape_text(mic_label)))
+        if self.targets.get("output_muted"):
+            subtitle = "Your microphone can still record the room."
+            if not self.setup.room:
+                subtitle = "Your microphone still works. Check the call audio meter after starting."
+            group.add(Adw.ActionRow(title="Audio output is muted", subtitle=subtitle))
         after = Adw.PreferencesGroup(title="Afterwards")
         process = Adw.SwitchRow(title="Transcribe and summarize", subtitle="Runs when you stop")
         process.set_active(self.setup.process)
@@ -445,17 +588,26 @@ class Window(Adw.ApplicationWindow):
         after.add(process)
         after.add(engine)
         after.add(fast)
+        during = Adw.PreferencesGroup(title="During the meeting")
+        for row in self._live_rows():
+            during.add(row)
 
         def start() -> None:
             self.setup.title = title.get_text().strip() or "meeting"
             self.title_row.set_text(title.get_text().strip())
             self.setup.process, self.setup.fast = process.get_active(), fast.get_active()
             self.setup.asr = engines[engine.get_selected()]
-            self._start()
+            if self._load_targets():
+                self.setup, notes = refresh_for_today(self.setup, self.targets)
+                for note in notes:
+                    self.toast(note)
+                self._start()
 
-        return page(
-            "Ready", column(group, after, nav_buttons(self.nav.pop, "Start recording", start)), "ready"
-        )
+        ready = page("Ready", column(group, after, during), "ready")
+        actions = Gtk.ActionBar()
+        actions.set_center_widget(pill("Start recording", "suggested-action", start))
+        ready.get_child().add_bottom_bar(actions)
+        return ready
 
     # ---- recording
 
@@ -464,38 +616,64 @@ class Window(Adw.ApplicationWindow):
         self.quick_label.set_text(self.setup.describe())
         self.seconds = 0
         self.saved_dir = None
+        mic = selected_mic(self.setup.mic, self.targets["mics"])
+        capture_setup = replace(self.setup, mic=mic["name"]) if mic else self.setup
         self.proc = subprocess.Popen(
-            self.setup.argv(),
+            capture_setup.argv(),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             bufsize=1,
             start_new_session=True,
         )
-        self.state = "recording"
+        self.state = "starting"
         self.nav.push(self._recording_page())
         threading.Thread(target=self._read, args=(self.proc,), daemon=True).start()
         GLib.timeout_add_seconds(1, self._tick)
 
     def _recording_page(self) -> Adw.NavigationPage:
-        self.clock = Gtk.Label(label="0:00")
+        self.clock = Gtk.Label(label="0:00", valign=Gtk.Align.CENTER)
         self.clock.add_css_class("title-1")
         self.clock.add_css_class("numeric")
-        self.status = Gtk.Label(label="Starting …", wrap=True)
+        self.status = Gtk.Label(label="Starting …", xalign=0, ellipsize=3)
         self.status.add_css_class("dim-label")
         self.banner = Adw.Banner()
         self.warnings: dict[str, str] = {}
         self.meters = {}
-        meter_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-        roles = (
-            [("room", "Room microphone")]
-            if self.setup.room
-            else [("mic", "Your microphone"), ("system", "Call")]
-        )
-        for role, label in roles:
-            self.meters[role] = Meter(label)
-            meter_box.append(self.meters[role])
+        self.track_signals = {}
+        self.track_statuses = {}
+        self.track_names = {}
+        self.capture_started = time.monotonic()
+        meter_box = Gtk.Box(spacing=12, homogeneous=True)
+        room_mic_track = self.setup.room or self.setup.hybrid
+        tracks = [("room", "Room microphone")] if room_mic_track else [("mic", "Microphone")]
+        if not self.setup.room:
+            tracks.append(("system", "Call audio"))
+        mic = mic_name(self.setup.mic, self.targets["mics"])
+        call_source = self.setup.app_title if self.setup.app_pid else "All system audio"
+        for role, label in tracks:
+            meter = self.meters[role] = Meter(label)
+            source = call_source if role == "system" else mic
+            source_label = Gtk.Label(label=source, xalign=0, ellipsize=3, tooltip_text=source)
+            source_label.add_css_class("caption")
+            meter.append(source_label)
+            status = Gtk.Label(label="Waiting for audio…", xalign=0, wrap=True, css_classes=["dim-label"])
+            meter.append(status)
+            self.track_signals[role] = AudioSignal(
+                self.capture_started, CALL_SIGNAL_WAIT if role == "system" else MIC_SIGNAL_WAIT
+            )
+            self.track_names[role] = label
+            self.track_statuses[role] = status
+            meter_box.append(meter)
+        self.meeting_app = MeetingView(self.capture_started)
+        self.app_icon = Gtk.Image()
+        self.app_text = Gtk.Label(xalign=0, wrap=True, lines=2, ellipsize=3)
+        self.app_row = Gtk.Box(spacing=8, visible=not self.setup.room)
+        self.app_row.append(self.app_icon)
+        self.app_row.append(self.app_text)
+        self._update_meeting_app(self.capture_started)
         self.stop_button = pill("Stop", "destructive-action", self._stop)
+        self.stop_button.set_valign(Gtk.Align.CENTER)
         self.spinner = Gtk.Spinner(visible=False)
         self.log = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)
         log_scroller = Gtk.ScrolledWindow(min_content_height=160, child=self.log)
@@ -505,38 +683,150 @@ class Window(Adw.ApplicationWindow):
         self.copy_button.set_visible(False)
         self.new_button = pill("New recording", "flat", self._home)
         self.new_button.set_visible(False)
-        mic = mic_name(self.setup.mic, self.targets.get("mics", []))
-        body = column(
-            self.banner,
-            Gtk.Label(label=GLib.markup_escape_text(self.setup.title), css_classes=["title-3"]),
-            Gtk.Label(
-                label=f"{self.setup.describe()}\nMicrophone: {mic}",
-                wrap=True,
-                max_width_chars=60,
-                justify=Gtk.Justification.CENTER,
-                css_classes=["dim-label"],
-            ),
-            self.clock,
-            self.status,
+        self.heard = Gtk.Label(
+            label="Listening …", xalign=0, wrap=True, lines=2, ellipsize=3, visible=self.setup.live
+        )
+        self.heard.add_css_class("dim-label")
+        self.hints = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE, css_classes=["boxed-list"])
+        self.hints.set_placeholder(Gtk.Label(label="No hints yet", margin_top=12, margin_bottom=12))
+        self.hint_rows: dict[int, Gtk.ListBoxRow] = {}
+        self.hint_ages: list[tuple[float, int, Gtk.Label]] = []
+        self.live_dir = self.live_workdir = ""
+        hints_scroller = Gtk.ScrolledWindow(child=self.hints, visible=self.setup.live, vexpand=True)
+        title = Gtk.Label(label=self.setup.title, xalign=0, ellipsize=3, css_classes=["heading"])
+        title.set_tooltip_text(f"{self.setup.describe()}\nMicrophone: {mic}")
+        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER, hexpand=True)
+        names.append(title)
+        names.append(self.status)
+        top = Gtk.Box(spacing=16)
+        for widget in (self.clock, names, self.stop_button, self.spinner):
+            top.append(widget)
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(body, f"set_margin_{side}")(12)
+        body.append(top)
+        if self.targets.get("output_muted"):
+            muted_output = Gtk.Label(
+                label="Audio output was muted at start", xalign=0, css_classes=["dim-label", "caption"]
+            )
+            body.append(muted_output)
+        for widget in (
             meter_box,
-            self.stop_button,
-            self.spinner,
+            self.app_row,
+            hints_scroller,
+            self.heard,
             self.done_box,
             self.copy_button,
             self.new_button,
             self.log_expander,
-        )
-        nav_page = page("Recording", body, "recording")
+        ):
+            body.append(widget)
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        view.add_top_bar(self.banner)
+        view.set_content(body)
+        nav_page = Adw.NavigationPage(title="Recording", child=view, tag="recording")
         nav_page.set_can_pop(False)
         return nav_page
 
+    def _hint_row(self, event: dict) -> Gtk.ListBoxRow:
+        chip = Gtk.Label(label=event["kind"].upper(), valign=Gtk.Align.START)
+        chip.add_css_class("hint-chip")
+        chip.add_css_class(f"hint-{event['kind']}")
+        chip.set_size_request(118, -1)
+        headline = Gtk.Label(label=event["headline"] or event["text"], xalign=0, wrap=True)
+        headline.add_css_class("heading")
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        text.append(headline)
+        if event["headline"] and event["text"]:
+            text.append(Gtk.Label(label=event["text"], xalign=0, wrap=True))
+        minutes, seconds = divmod(int(event["at"]), 60)
+        age = Gtk.Label(label="now", css_classes=["dim-label", "caption"])
+        age.set_tooltip_text(f"said at {minutes}:{seconds:02d}")
+        self.hint_ages.append((time.monotonic(), int(event["at"]), age))
+        source = Gtk.Button(
+            label=source_label(event["file"], event["date"]), css_classes=["flat", "hint-source"]
+        )
+        source.set_tooltip_text(event["source"])
+        path = source_path(event["file"], self.live_workdir)
+        source.set_sensitive(path is not None)
+        source.connect("clicked", lambda *_: self._open(path))
+        foot = Gtk.Box(spacing=6)
+        foot.append(age)
+        for shown, note in ((event["replaces"], "· updated"), (event["pending"], "· checking …")):
+            if shown:
+                foot.append(Gtk.Label(label=note, css_classes=["dim-label", "caption"]))
+        foot.append(source)
+        foot.append(Gtk.Box(hexpand=True))
+        votes = {
+            vote: Gtk.ToggleButton(label=label, css_classes=["flat", "hint-vote"])
+            for vote, label in (("up", "👍"), ("down", "👎"))
+        }
+        votes["down"].set_group(votes["up"])
+        for button in votes.values():
+            button.connect("toggled", lambda *_: self._vote(event["id"], votes))
+            button.set_visible(not event["pending"])
+            foot.append(button)
+        text.append(foot)
+        box = Gtk.Box(spacing=12, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12)
+        box.append(chip)
+        box.append(text)
+        row = Gtk.ListBoxRow(child=box, activatable=False)
+        row.add_css_class("hint-new")
+        GLib.timeout_add_seconds(HINT_NEW_SECONDS, lambda: row.remove_css_class("hint-new") and False)
+        return row
+
+    def _vote(self, hint: int, votes: dict) -> None:
+        chosen = next((vote for vote, button in votes.items() if button.get_active()), "")
+        with (Path(self.live_dir) / "feedback.jsonl").open("a") as feedback:
+            feedback.write(json.dumps({"hint": hint, "vote": chosen}) + "\n")
+
     def _tick(self) -> bool:
+        if self.state == "starting":
+            return True
         if self.state != "recording":
             return False
-        self.seconds += 1
+        now = time.monotonic()
+        self.seconds = int(now - self.capture_started)
+        self._update_track_statuses(now)
+        self._update_meeting_app(now)
+        for shown, _at, label in self.hint_ages:
+            label.set_text(age_text(now - shown))
         h, rest = divmod(self.seconds, 3600)
         self.clock.set_text(f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}")
         return True
+
+    def _update_meeting_app(self, now: float) -> None:
+        state, text = self.meeting_app.status(now)
+        icon, style = _APP_LOOK[state]
+        self.app_icon.set_from_icon_name(icon)
+        self.app_icon.set_css_classes([style])
+        self.app_text.set_text(text)
+        self.app_text.set_tooltip_text(text)
+
+    def _show_warnings(self) -> None:
+        self.banner.set_title(GLib.markup_escape_text("\n".join(self.warnings.values())))
+        self.banner.set_revealed(bool(self.warnings))
+
+    def _update_track_statuses(self, now: float) -> None:
+        for role, signal_state in self.track_signals.items():
+            status = signal_state.status(now)
+            if role != "system" and "mic-muted" in self.warnings:
+                label = "Muted · unmute the microphone in Sound settings."
+            elif status == "silent" and signal_state.last_signal is not None:
+                label = "Quiet · signal detected earlier"
+            else:
+                label = {
+                    "waiting": "Waiting for audio…",
+                    "active": "Signal detected",
+                    "silent": "No recent audio · check the call source."
+                    if role == "system"
+                    else "No recent audio · check the microphone.",
+                    "stalled": "No audio data · check the connection.",
+                }[status]
+            if status == "stalled":
+                self.meters[role].set_db(METER_FLOOR_DB)
+            self.track_statuses[role].set_text(label)
 
     def _read(self, proc: subprocess.Popen) -> None:
         for line in proc.stdout:
@@ -559,28 +849,61 @@ class Window(Adw.ApplicationWindow):
     def _on_event(self, event: dict) -> None:
         kind = event["event"]
         if kind == "level" and event["role"] in self.meters:
-            self.meters[event["role"]].set_db(event["rms"])
-        elif kind == "recording":
+            role = event["role"]
+            now = time.monotonic()
+            self.meters[role].set_db(event["rms"])
+            self.track_signals[role].update(event["peak"], now)
+            if role != "system" and self.track_signals[role].last_signal == now:
+                for warning in ("mic-muted", "mic-dropout"):
+                    if self.warnings.pop(warning, None):
+                        self._show_warnings()
+            if self.state == "recording":
+                self._update_track_statuses(now)
+        elif kind == "recording" and self.state == "starting":
+            self.state = "recording"
+            self.capture_started = time.monotonic()
+            for signal_state in self.track_signals.values():
+                signal_state.started = self.capture_started
             self.status.set_text("Recording")
+            self._update_track_statuses(self.capture_started)
+        elif kind == "screen" and self.state == "recording":
+            self.status.set_text(_SCREEN_STATUS[event["state"]])
+        elif kind == "meeting-app" and self.state == "recording":
+            self.meeting_app.update(event, time.monotonic())
+            self._update_meeting_app(time.monotonic())
         elif kind == "warning":
-            if event["kind"].startswith("mic-dropout") and "mic-muted" in self.warnings:
-                return  # the more precise cause is already shown
+            if event["kind"] == "mic-dropout" and "mic-muted" in self.warnings:
+                return
             self.warnings[event["kind"]] = event["message"]
-            self.banner.set_title(GLib.markup_escape_text("\n".join(self.warnings.values())))
-            self.banner.set_revealed(True)
+            self._show_warnings()
+        elif kind == "transcript":
+            self.heard.set_text(f"{event['speaker']}: {event['text']}")
+        elif kind == "live":
+            self.live_dir, self.live_workdir = event["dir"], event["workdir"]
+        elif kind == "hint":
+            replaced = self.hint_rows.pop(event["replaces"], None)
+            if replaced:
+                self.hints.remove(replaced)
+            self.hint_rows[event["id"]] = self._hint_row(event)
+            self.hints.prepend(self.hint_rows[event["id"]])
+        elif kind == "hint-checked":
+            self.hints.remove(self.hint_rows.pop(event["id"]))
         elif kind == "saved":
             self.saved_dir = event["dir"]
         elif kind == "processing":
             self.state = "processing"
             self.status.set_text("Transcribing …")
+            for _shown, at, label in self.hint_ages:
+                label.set_text(f"{at // 60}:{at % 60:02d}")
             self.stop_button.set_visible(False)
             for meter in self.meters.values():
                 meter.set_visible(False)
+            self.app_row.set_visible(False)
             self.spinner.set_visible(True)
             self.spinner.start()
 
     def _stop(self) -> None:
-        if self.proc and self.state == "recording":
+        if self.proc and self.state in ("starting", "recording"):
             self.state = "stopping"
             self.status.set_text("Finishing the file …")
             self.stop_button.set_sensitive(False)
@@ -598,9 +921,18 @@ class Window(Adw.ApplicationWindow):
         for meter in self.meters.values():
             meter.set_visible(False)
         if code == 0:
-            self.status.set_text("Done" if self.setup.process else "Saved")
+            self.status.set_text("Done · recording saved" if self.setup.process else "Recording saved")
+            unheard = [
+                self.track_names[role]
+                for role, state in self.track_signals.items()
+                if state.last_signal is None
+            ]
+            if unheard:
+                self.warnings["no-signal"] = f"No signal detected on: {', '.join(unheard)}."
+                self._show_warnings()
         else:
-            self.status.set_text("Something went wrong; see Details.")
+            message = "Recording saved · processing failed" if self.saved_dir else "Recording failed"
+            self.status.set_text(message)
             self.log_expander.set_expanded(True)
         if self.saved_dir:
             folder = Path(self.saved_dir)
@@ -638,11 +970,13 @@ class Window(Adw.ApplicationWindow):
         dialog = Adw.AlertDialog(
             heading="Still running",
             body="Stop the recording and finish the file first, then close."
-            if self.state == "recording"
+            if self.state in ("starting", "recording")
             else "The transcript is still being written. Closing cancels it; the recording itself is saved.",
         )
         dialog.add_response("cancel", "Keep running")
-        dialog.add_response("close", "Stop and close" if self.state == "recording" else "Close anyway")
+        dialog.add_response(
+            "close", "Stop and close" if self.state in ("starting", "recording") else "Close anyway"
+        )
         dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
         dialog.connect("response", self._on_close_response)
         dialog.present(self)
@@ -651,7 +985,7 @@ class Window(Adw.ApplicationWindow):
     def _on_close_response(self, _dialog, response: str) -> None:
         if response != "close" or not self.proc:
             return
-        if self.state == "recording":
+        if self.state in ("starting", "recording"):
             self._stop()
         else:
             os.killpg(self.proc.pid, signal.SIGTERM)

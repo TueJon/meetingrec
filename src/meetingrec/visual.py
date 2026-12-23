@@ -1,11 +1,10 @@
-"""Screen keyframes for the summarizer: frames/kf_<seconds>.jpg from recording.mkv.
+"""Screen keyframes for the summarizer: frames/kf_<seconds>.jpg from the screen video.
 
 One ffmpeg pass decodes the video and yields, per frame, its container timestamp
-(= meeting timeline, so a late-starting video stream needs no extra offset), the
-scene-change score and a tiny grayscale thumbnail. Selection (scene changes,
-a fallback frame every FALLBACK_INTERVAL_S, near-duplicate removal, the cap)
-works on that data in Python; only the chosen frames are decoded again at full
-resolution.
+(plus the video's start offset = meeting timeline), the scene-change score and a
+tiny grayscale thumbnail. Selection (scene changes, a fallback frame every
+FALLBACK_INTERVAL_S, near-duplicate removal, the cap) works on that data in Python;
+only the chosen frames are decoded again at full resolution.
 """
 
 from __future__ import annotations
@@ -195,6 +194,8 @@ def extract_keyframes(session: Session, cfg: Config) -> list[Keyframe]:
     frames = scan_video(video, session.work_dir)
     if not frames:
         return []
+    for frame in frames:
+        frame.t += session.meta.video.offset
     picks = dedupe(frames, with_fallback(frames, scene_candidates(frames)))
     picks = cap(frames, picks, limit)
 

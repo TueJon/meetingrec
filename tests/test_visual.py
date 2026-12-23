@@ -133,3 +133,14 @@ def test_extract_keyframes_cap_and_reuse(video, tmp_path):
 def test_no_video_means_no_keyframes(tmp_path):
     meta = MeetingMeta(title="t", started_at="2026-09-14T10:00:00+02:00")
     assert visual.extract_keyframes(Session(tmp_path, meta), Config()) == []
+
+
+def test_keyframes_shift_by_the_video_start_offset(video, tmp_path):
+    (tmp_path / "recording.mkv").symlink_to(video)
+    meta = MeetingMeta("t", "2026-09-14T10:00:00+02:00", video=VideoMeta("recording.mkv", "monitor", 2))
+    plain = visual.extract_keyframes(Session(tmp_path, meta), Config())
+    for old in (tmp_path / "frames").iterdir():
+        old.unlink()
+    meta.video.offset = 100.0
+    shifted = visual.extract_keyframes(Session(tmp_path, meta), Config())
+    assert [k.time for k in shifted] == [k.time + 100 for k in plain]

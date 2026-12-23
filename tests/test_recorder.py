@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from meetingrec.capture import recorder, x11
-from meetingrec.capture.recorder import VideoSpec, build_pipeline
+from meetingrec.capture.recorder import VideoSpec, build_pipeline, build_video_pipeline
 
 OUT = Path("/tmp/x/recording.mka")
 
@@ -39,8 +39,9 @@ def test_audio_branch_keeps_the_timeline_and_reports_levels():
 def test_video_branch_uses_even_fixed_caps_and_keepalive():
     source = recorder.pipewire_source(fd=7, node_id=42, fps=2)
     video = VideoSpec(source=source, width=1281, height=721, fps=2, encoder="x264enc")
-    argv = build_pipeline(audio=AUDIO, output=OUT, video=video)
-    assert argv.count("mux.") == 3
+    argv = build_video_pipeline(video, OUT)
+    assert argv.count("mux.") == 1
+    assert "pulsesrc" not in argv
     assert {"pipewiresrc", "fd=7", "path=42", "keepalive-time=500"} <= set(argv)
     assert "video/x-raw,framerate=2/1" in argv
     assert "video/x-raw,width=1280,height=720,pixel-aspect-ratio=1/1" in argv
@@ -52,7 +53,7 @@ def test_video_branch_uses_even_fixed_caps_and_keepalive():
 
 def test_ximagesrc_source_is_used_as_given():
     video = VideoSpec(x11.window_source(77), 640, 480, 2, "nvh264enc")
-    argv = build_pipeline(audio=AUDIO, output=OUT, video=video)
+    argv = build_video_pipeline(video, OUT)
     assert argv[argv.index("ximagesrc") : argv.index("ximagesrc") + 4] == [
         "ximagesrc",
         "xid=77",
@@ -135,3 +136,14 @@ def test_health_warns_once_per_burst_of_mic_dropouts():
     assert health.dropout_seconds == 5.0
     health.level("mic", -30.0, -10.0, now=6.0)
     assert health.dropout_seconds == 5.0
+
+
+def test_live_tees_each_track_into_16k_pcm():
+    live = Path("/tmp/x/live")
+    argv = build_pipeline(audio=AUDIO, output=OUT, live=live)
+    assert argv.count("flacenc") == 2
+    assert f"location={live / 'mic.pcm'}" in argv
+    assert f"location={live / 'system.pcm'}" in argv
+    assert argv.count("audio/x-raw,format=S16LE,rate=16000,channels=1") == 2
+    assert argv.index("name=tee_mic") < argv.index("tee_mic.")
+    assert "tee" not in build_pipeline(audio=AUDIO, output=OUT)

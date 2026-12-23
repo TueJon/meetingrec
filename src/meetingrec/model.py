@@ -37,7 +37,7 @@ class SpeakerInfo:
 
     label: str
     name: str | None = None
-    # How `name` was assigned: "self", "voiceprint", "manual", or None.
+    # How `name` was assigned: "self", "voiceprint", "meeting-app", "manual", or None.
     source: str | None = None
     similarity: float | None = None
     embedding: list[float] | None = None

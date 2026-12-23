@@ -10,11 +10,29 @@ from . import apps, x11
 
 
 def parse_sources(sources: list[dict], default: str) -> list[dict]:
-    return [
-        {"name": s["name"], "description": s.get("description", ""), "default": s["name"] == default}
-        for s in sources
-        if not s.get("monitor_source") and not s["name"].startswith(apps.BUS_PREFIX)
-    ]
+    mics = []
+    for source in sources:
+        name = source["name"]
+        if source.get("monitor_source") or name.endswith(".monitor") or name.startswith(apps.BUS_PREFIX):
+            continue
+        port = next((p for p in source.get("ports", []) if p["name"] == source.get("active_port")), {})
+        if port.get("availability") == "not available":
+            continue
+        props = source.get("properties", {})
+        description = source.get("description", "")
+        port_label = f"{port.get('name', '')} {port.get('description', '')}".lower()
+        internal = any(word in port_label for word in ("internal", "built-in"))
+        internal |= props.get("device.bus") in ("pci", "platform") and "digital microphone" in port_label
+        mics.append(
+            {
+                "name": name,
+                "description": f"Built-in microphone · {description}" if internal else description,
+                "default": name == default,
+                "internal": internal,
+                "muted": source.get("mute", False),
+            }
+        )
+    return mics
 
 
 def parse_wmctrl(output: str) -> list[dict]:
@@ -51,6 +69,7 @@ def collect() -> dict:
     return {
         "session": "x11" if is_x11 else os.environ.get("XDG_SESSION_TYPE", "unknown"),
         "mics": mics,
+        "output_muted": _run(["pactl", "get-sink-mute", "@DEFAULT_SINK@"]).strip().endswith("yes"),
         "apps": [{"binary": s.binary, "pid": s.pid, "app": s.app, "media": s.media} for s in streams],
         "windows": windows,
         "monitors": [vars(m) for m in x11.list_monitors()] if is_x11 else [],

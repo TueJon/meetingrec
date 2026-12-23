@@ -20,9 +20,27 @@ def test_parse_sources_drops_monitors_and_our_capture_bus():
         {"name": "speakers.monitor", "monitor_source": "speakers"},
         {"name": "meetingrec_app_1.monitor", "monitor_source": ""},
         {"name": "usb-mic", "description": "USB", "monitor_source": ""},
-        {"name": "laptop-mic", "description": "Internal", "monitor_source": ""},
+        {
+            "name": "headset-jack",
+            "active_port": "jack",
+            "ports": [{"name": "jack", "availability": "not available"}],
+        },
+        {
+            "name": "laptop-mic",
+            "description": "Digital Microphone",
+            "active_port": "mic",
+            "ports": [{"name": "mic", "description": "Digital Microphone"}],
+            "properties": {"device.bus": "pci"},
+            "mute": True,
+        },
     ]
     assert targets.parse_sources(sources, "laptop-mic") == [
-        {"name": "usb-mic", "description": "USB", "default": False},
-        {"name": "laptop-mic", "description": "Internal", "default": True},
+        {"name": "usb-mic", "description": "USB", "default": False, "internal": False, "muted": False},
+        {
+            "name": "laptop-mic",
+            "description": "Built-in microphone · Digital Microphone",
+            "default": True,
+            "internal": True,
+            "muted": True,
+        },
     ]

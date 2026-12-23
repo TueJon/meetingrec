@@ -127,6 +127,23 @@ def test_diarize_session_labels_system_segments_only(tmp_path, monkeypatch) -> N
     assert transcript.speakers["self"].source == "self"
 
 
+def test_hybrid_diarization_keeps_room_and_call_speaker_labels_distinct(monkeypatch) -> None:
+    session = SimpleNamespace(
+        track=lambda role: role in ("room", "system"),
+        track_audio=lambda role: (role, 0),
+    )
+    transcript = Transcript("en", [Segment(0, 2, "remote", "system"), Segment(3, 5, "local", "room")])
+    monkeypatch.setattr(diarize, "_load_pipeline", lambda cfg: FakePipeline())
+    monkeypatch.setattr(diarize, "load_waveform", lambda _: (None, 16000))
+
+    diarize.diarize_session(session, transcript, Config())
+
+    assert [(s.speaker, s.text) for s in transcript.segments] == [
+        ("SPEAKER_00", "remote"),
+        ("ROOM_SPEAKER_01", "local"),
+    ]
+
+
 def test_missing_token_warns_and_leaves_speakers_unset(capsys, monkeypatch) -> None:
     monkeypatch.setattr("huggingface_hub.get_token", lambda: None)
     pytest.importorskip("pyannote.audio")

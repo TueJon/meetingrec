@@ -1,4 +1,4 @@
-"""Post-recording processing: transcribe -> diarize -> identify -> render -> summarize."""
+"""Post-recording processing: transcribe -> diarize -> name speakers -> render -> summarize."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 
 import click
 
-from . import render, speakers
+from . import meeting_app, render, speakers
 from .config import Config
 from .model import Transcript
 from .session import Session
@@ -40,6 +40,7 @@ def process(
         transcript = load_transcript(session)
 
     speakers.identify(transcript, speakers.VoiceDB.load(), cfg)
+    meeting_app.name_speakers(session, transcript)
     render.write_transcript(session, transcript)
     click.echo(f"[transcript] {session.path('transcript.md')}")
 
