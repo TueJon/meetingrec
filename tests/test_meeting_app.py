@@ -34,6 +34,18 @@ def test_two_teams_windows_do_not_cut_each_other_off(tmp_path):
     assert [(t.start, t.end) for t in load_turns(session)] == [(0, 6)]
 
 
+def test_a_lingering_indicator_does_not_take_the_next_speakers_words(tmp_path):
+    rows = [
+        (0, "a", ["Ann"]),
+        (5, "a", ["Ann", "Bo"]),
+        (8, "a", ["Bo"]),
+        (15, "a", ["Bo", "Cy"]),
+        (16, "a", ["Bo"]),
+    ]
+    turns = load_turns(_session(tmp_path, *rows, (20, "a", [])))
+    assert [(t.start, t.end, t.speaker) for t in turns] == [(0, 5, "Ann"), (5, 20, "Bo"), (15, 16, "Cy")]
+
+
 def test_labels_the_transcript_without_voice_clusters(tmp_path):
     session = _session(tmp_path, (0, "a", ["Ann"]), (4, "a", ["Bo"]), (8, "a", []))
     transcript = Transcript("en", [_segment(0, 8), _segment(30, 33), _segment(2, 4, "self", "mic")])

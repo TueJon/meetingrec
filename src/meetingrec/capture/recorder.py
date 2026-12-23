@@ -331,7 +331,7 @@ def print_event(event: dict) -> None:
     if event["event"] == "warning":
         print(f"warning: {event['message']}", file=sys.stderr, flush=True)
     elif event["event"] == "speaker-names":
-        print("Speaker names are coming in from Teams.", flush=True)
+        print(f"Speaker names are coming in from {event['app']}.", flush=True)
     elif event["event"] == "transcript":
         sys.stdout.write(f"  {event['speaker']}: {event['text']}\n")
         sys.stdout.flush()

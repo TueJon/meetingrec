@@ -181,3 +181,30 @@ def test_signal_distinguishes_silence_stalls_and_recovery():
     assert signal.status(11) == "silent"
     signal.update(-25, 11)
     assert signal.status(11) == "active"
+
+
+def _seen(source="a", app="Teams", call=True, people=("Ann", "Bo"), speaking=()):
+    return {"source": source, "app": app, "call": call, "people": list(people), "speaking": list(speaking)}
+
+
+def test_meeting_line_tells_a_missing_call_from_a_working_one():
+    view = gui_model.MeetingView(0)
+    assert view.status(5)[0] == "waiting"
+    assert view.status(13)[0] == "problem" and view.status(13)[1].startswith("No call seen")
+    view.update(_seen(app="Zoom", people=()), 20)
+    assert view.status(20)[1].endswith("open the participants list")
+    view.update(_seen(), 21)
+    assert view.status(21) == ("waiting", "Teams call found · sees Ann, Bo · nobody spoke yet")
+    view.update(_seen(speaking=["Bo"]), 22)
+    assert view.status(22) == ("ok", "Teams speaker names work · Bo speaking · sees Ann, Bo")
+
+
+def test_meeting_line_notices_lost_contact_and_the_end_of_the_call():
+    view = gui_model.MeetingView(0)
+    view.update(_seen(), 1)
+    assert view.status(20)[1].startswith("Lost contact")
+    view.update(_seen(source="b"), 21)
+    view.update(_seen(call=False), 22)
+    assert view.status(22)[1].startswith("Teams call found")
+    view.update(_seen(source="b", call=False), 23)
+    assert view.status(60) == ("waiting", "Teams call ended")

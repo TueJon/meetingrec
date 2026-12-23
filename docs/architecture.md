@@ -22,8 +22,8 @@
   as silence; `level` messages (`gst-launch -m`) feed
   live meters and the dropout check; `--events` prints them as JSON lines.
 - `capture/speaking.py`: a listener on 127.0.0.1 while a call is recorded. The Chrome extension
-  (`extension/`) posts who is speaking on the Teams page, read from the `::before` opacity of
-  `voice-level-stream-outline`; rows go to `speaking.jsonl` on the meeting timeline. Only the
+  (`extension/`) posts what the meeting page shows (one reader per app in
+  `speakers.js`); who speaks goes to `speaking.jsonl` on the meeting timeline. Only the
   extension's own origin is accepted.
 - `gui.py`: GTK 4 / libadwaita window, run by the system Python (`gui_launcher.py`); it
   imports nothing from the package and drives the CLI (`targets --json`, `--events`).

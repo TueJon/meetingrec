@@ -30,6 +30,7 @@ from gui_model import (  # noqa: E402
     METER_FLOOR_DB,
     MIC_SIGNAL_WAIT,
     AudioSignal,
+    MeetingView,
     age_text,
     agent_prompt,
     call_candidates,
@@ -50,6 +51,11 @@ from gui_model import (  # noqa: E402
 APP_ID = "io.github.tuejon.meetingrec"
 _PREVIEW_LEVEL = re.compile(r"rms=\(GValueArray\)< ([^,>]+).*?peak=\(GValueArray\)< ([^,>]+)")
 _STAGE = re.compile(r"^\[(\w+)\]")
+_APP_LOOK = {
+    "waiting": ("content-loading-symbolic", "dim-label"),
+    "ok": ("object-select-symbolic", "success"),
+    "problem": ("dialog-warning-symbolic", "warning"),
+}
 _SCREEN_STATUS = {
     "waiting": "Recording audio · choose the screen to share",
     "recording": "Recording audio and screen",
@@ -659,6 +665,13 @@ class Window(Adw.ApplicationWindow):
             self.track_names[role] = label
             self.track_statuses[role] = status
             meter_box.append(meter)
+        self.meeting_app = MeetingView(self.capture_started)
+        self.app_icon = Gtk.Image()
+        self.app_text = Gtk.Label(xalign=0, wrap=True, lines=2, ellipsize=3)
+        self.app_row = Gtk.Box(spacing=8, visible=not self.setup.room)
+        self.app_row.append(self.app_icon)
+        self.app_row.append(self.app_text)
+        self._update_meeting_app(self.capture_started)
         self.stop_button = pill("Stop", "destructive-action", self._stop)
         self.stop_button.set_valign(Gtk.Align.CENTER)
         self.spinner = Gtk.Spinner(visible=False)
@@ -699,6 +712,7 @@ class Window(Adw.ApplicationWindow):
             body.append(muted_output)
         for widget in (
             meter_box,
+            self.app_row,
             hints_scroller,
             self.heard,
             self.done_box,
@@ -775,11 +789,20 @@ class Window(Adw.ApplicationWindow):
         now = time.monotonic()
         self.seconds = int(now - self.capture_started)
         self._update_track_statuses(now)
+        self._update_meeting_app(now)
         for shown, _at, label in self.hint_ages:
             label.set_text(age_text(now - shown))
         h, rest = divmod(self.seconds, 3600)
         self.clock.set_text(f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}")
         return True
+
+    def _update_meeting_app(self, now: float) -> None:
+        state, text = self.meeting_app.status(now)
+        icon, style = _APP_LOOK[state]
+        self.app_icon.set_from_icon_name(icon)
+        self.app_icon.set_css_classes([style])
+        self.app_text.set_text(text)
+        self.app_text.set_tooltip_text(text)
 
     def _show_warnings(self) -> None:
         self.banner.set_title(GLib.markup_escape_text("\n".join(self.warnings.values())))
@@ -845,8 +868,9 @@ class Window(Adw.ApplicationWindow):
             self._update_track_statuses(self.capture_started)
         elif kind == "screen" and self.state == "recording":
             self.status.set_text(_SCREEN_STATUS[event["state"]])
-        elif kind == "speaker-names" and self.state == "recording":
-            self.status.set_text("Recording, with speaker names from Teams")
+        elif kind == "meeting-app" and self.state == "recording":
+            self.meeting_app.update(event, time.monotonic())
+            self._update_meeting_app(time.monotonic())
         elif kind == "warning":
             if event["kind"] == "mic-dropout" and "mic-muted" in self.warnings:
                 return
@@ -874,6 +898,7 @@ class Window(Adw.ApplicationWindow):
             self.stop_button.set_visible(False)
             for meter in self.meters.values():
                 meter.set_visible(False)
+            self.app_row.set_visible(False)
             self.spinner.set_visible(True)
             self.spinner.start()
 

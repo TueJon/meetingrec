@@ -33,7 +33,7 @@ def load_turns(session: Session) -> list[SpeakerTurn]:
         row = json.loads(line)
         by_source[row["source"]].append(row)
     turns = [turn for rows in by_source.values() for turn in _turns(rows)]
-    return sorted(turns, key=lambda t: t.start)
+    return _hand_over(sorted(turns, key=lambda t: t.start))
 
 
 def _turns(rows: list[dict]) -> list[SpeakerTurn]:
@@ -49,6 +49,20 @@ def _turns(rows: list[dict]) -> list[SpeakerTurn]:
             else:
                 spans[name].append((start, end))
     return [SpeakerTurn(start, end, name) for name, pairs in spans.items() for start, end in pairs]
+
+
+def _hand_over(turns: list[SpeakerTurn]) -> list[SpeakerTurn]:
+    """End a turn where the next speaker takes over: Teams shows the last speaker for up to 3 s
+    after they stopped. Someone heard during a longer turn does not end it."""
+    out = []
+    for i, turn in enumerate(turns):
+        takeovers = [
+            t.start for t in turns[i + 1 :] if t.speaker != turn.speaker and t.start < turn.end < t.end
+        ]
+        end = min(takeovers, default=turn.end)
+        if end > turn.start:
+            out.append(SpeakerTurn(turn.start, end, turn.speaker))
+    return out
 
 
 def _label_directly(transcript: Transcript, turns: list[SpeakerTurn]) -> None:
@@ -102,4 +116,4 @@ def name_speakers(session: Session, transcript: Transcript) -> None:
     else:
         _label_directly(transcript, turns)
     names = sorted(i.name for i in transcript.speakers.values() if i.source == "meeting-app" and i.name)
-    click.echo(f"[speakers] from Teams: {', '.join(names) or 'no match'}")
+    click.echo(f"[speakers] from the meeting app: {', '.join(names) or 'no match'}")

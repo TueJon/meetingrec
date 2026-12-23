@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "meetingrec speaker names",
-  "version": "1.0",
-  "description": "Tells a running meetingrec recording on this computer who is speaking in Microsoft Teams.",
+  "version": "1.1",
+  "description": "Tells a running meetingrec recording on this computer who is speaking in Teams, Google Meet, Zoom or Slack.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw+sHbofG8265S3cOU+Yz5cJkLlFaTWboW1FElssl1bIEQqO/IpRMM9YyrA84wnxgskEc3DKOhBdKV7wAuK0/3N3itLCUErHkf3hQ2XNgOA3Ir4Vx9mSR3D4kqMDkMpuOOo5Yq4/769TIwfoyCUWXkZwQ+Cklj+X1ezk5JC1MAXl+Qa55J0hISWvAQaGuU6Ntd0FZcPGBtKW9XEYnN4vTdMCgbE5nSYImw5uJggnVrS2Wu0aQOzX0Ur4Hu8KVIlxv0zYoMxsDYstzIuxnZx5qC2Cu43V0OO/swz8lfZaFR5JC2bp2mxX4BILqsqg9Ud6uuEdyeiOyX4X5kRR/8/42TQIDAQAB",
   "host_permissions": [
     "http://127.0.0.1/*"
@@ -15,10 +15,13 @@
       "matches": [
         "https://teams.microsoft.com/*",
         "https://teams.cloud.microsoft/*",
-        "https://teams.live.com/*"
+        "https://teams.live.com/*",
+        "https://meet.google.com/*",
+        "https://*.zoom.us/*",
+        "https://app.slack.com/*"
       ],
       "js": [
-        "teams.js"
+        "speakers.js"
       ],
       "all_frames": true,
       "match_origin_as_fallback": true

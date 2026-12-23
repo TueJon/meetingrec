@@ -6,7 +6,7 @@ Layout written by `meetingrec record`:
         meeting.json        metadata (this module)
         recording.mka       audio tracks
         screen.mkv          optional screen video (older meetings: recording.mkv holds both)
-        speaking.jsonl      optional, who spoke when according to Teams (capture/speaking.py)
+        speaking.jsonl      optional, who spoke when according to the meeting app (capture/speaking.py)
         notes.md            optional, user-written; authoritative for the summary
         work/               derived 16 kHz WAVs per track (safe to delete)
         transcript.*        render.py

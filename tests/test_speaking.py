@@ -14,6 +14,18 @@ def _free_port():
         return s.getsockname()[1]
 
 
+def _snapshot(**changes):
+    state = {
+        "source": "x",
+        "app": "Teams",
+        "at": 1,
+        "call": True,
+        "people": ["Ann", "Bo"],
+        "speaking": ["Ann"],
+    }
+    return json.dumps(state | changes).encode()
+
+
 def _post(port, body, origin=EXTENSION_ORIGIN):
     request = urllib.request.Request(f"http://127.0.0.1:{port}/speaking", body, {"Origin": origin})
     return urllib.request.urlopen(request, timeout=5).status
@@ -23,18 +35,20 @@ def test_snapshots_land_on_the_meeting_timeline(tmp_path):
     port, path, events = _free_port(), tmp_path / "speaking.jsonl", []
     with listen(path, 1000.0, events.append, port):
         for at in (1002_500, 1003_000):
-            assert _post(port, json.dumps({"source": "x", "at": at, "speaking": ["Ann"]}).encode()) == 204
+            assert _post(port, _snapshot(at=at)) == 204
     rows = [json.loads(line) for line in path.read_text().splitlines()]
     assert rows[0] == {"t": 2.5, "source": "x", "speaking": ["Ann"]}
-    assert len(rows) == 2 and events == [{"event": "speaker-names"}]
+    assert len(rows) == 2
+    assert [e["event"] for e in events] == ["meeting-app", "speaker-names", "meeting-app"]
+    assert events[0]["people"] == ["Ann", "Bo"]
 
 
 @pytest.mark.parametrize(
     ("body", "origin", "status"),
     [
-        (b'{"source": "x", "at": 1, "speaking": []}', "https://example.com", 403),
+        (_snapshot(), "https://example.com", 403),
         (b"nonsense", EXTENSION_ORIGIN, 400),
-        (b'{"source": "x", "at": 1, "speaking": "Ann"}', EXTENSION_ORIGIN, 400),
+        (_snapshot(speaking="Ann"), EXTENSION_ORIGIN, 400),
     ],
 )
 def test_refuses_other_senders_and_bad_snapshots(tmp_path, body, origin, status):

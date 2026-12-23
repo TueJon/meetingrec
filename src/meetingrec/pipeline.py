@@ -1,4 +1,4 @@
-"""Post-recording processing: transcribe -> diarize -> identify -> name from Teams -> render -> summarize."""
+"""Post-recording processing: transcribe -> diarize -> name speakers -> render -> summarize."""
 
 from __future__ import annotations
 

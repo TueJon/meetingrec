@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 import tomllib
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 CLI = json.loads(os.environ.get("MEETINGREC_CMD", '["meetingrec"]'))
@@ -20,6 +20,10 @@ METER_FLOOR_DB = -60.0
 MIC_SIGNAL_WAIT = 4.0
 CALL_SIGNAL_WAIT = 12.0
 SAMPLE_TIMEOUT = 3.0
+# The extension repeats its state every 5 s while it sees a call.
+MEETING_APP_WAIT = 12.0
+# What helps when a call is found but nobody in it.
+PEOPLE_HINTS = {"Zoom": "open the participants list"}
 
 
 @dataclass
@@ -43,6 +47,44 @@ class AudioSignal:
             return "waiting"
         return "silent" if self.last_sample is not None else "stalled"
 
+
+@dataclass
+class MeetingView:
+    """What the browser extension reports about the call, as one line for the window."""
+
+    started: float
+    app: str = ""  # Teams, Google Meet, Zoom or Slack once a call was seen
+    named: bool = False  # somebody was recognized as speaking
+    seen: dict[str, tuple[float, dict]] = field(default_factory=dict)  # latest state per browser window
+
+    def update(self, event: dict, now: float) -> None:
+        self.app = event["app"]
+        self.named = self.named or bool(event["speaking"])
+        if event["call"]:
+            self.seen[event["source"]] = (now, event)
+        else:
+            self.seen.pop(event["source"], None)
+
+    def status(self, now: float) -> tuple[str, str]:
+        """(waiting | ok | problem, text)"""
+        fresh = [event for at, event in self.seen.values() if now - at <= MEETING_APP_WAIT]
+        if not fresh:
+            if self.seen:
+                return "problem", f"Lost contact with {self.app} · names are missing from here on"
+            if self.app:
+                return "waiting", f"{self.app} call ended"
+            if now - self.started < MEETING_APP_WAIT:
+                return "waiting", "Looking for a call in the browser …"
+            return "problem", "No call seen in the browser · if you are in one, reload its page"
+        people = sorted({name for event in fresh for name in event["people"]})
+        speaking = sorted({name for event in fresh for name in event["speaking"]})
+        if not people:
+            hint = PEOPLE_HINTS.get(self.app, "are you alone in it?")
+            return "problem", f"{self.app} call found, but nobody else is visible · {hint}"
+        if not self.named:
+            return "waiting", f"{self.app} call found · sees {', '.join(people)} · nobody spoke yet"
+        now_speaking = f"{', '.join(speaking)} speaking" if speaking else "nobody speaking"
+        return "ok", f"{self.app} speaker names work · {now_speaking} · sees {', '.join(people)}"
 
 
 @dataclass
